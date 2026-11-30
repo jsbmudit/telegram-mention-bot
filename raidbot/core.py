@@ -77,7 +77,7 @@ def members_missing_x_id(db: Database, chat_id: int) -> list:
             if m["registered"] and m["user_id"] is not None and not m["x_user_id"] and m["x_handle"]]
 
 
-def raid_summary_html(db: Database, raid, title: str, tracking_on: bool, max_names: int = 40) -> str:
+def raid_summary_html(db: Database, raid, title: str, tracking_on: bool) -> str:
     lines = [f"<b>{title}</b>", f"Raid #{raid['raid_no']}: {raid['url']}"]
     if not tracking_on:
         lines.append("Comment tracking is off because no X API key is set.")
@@ -97,15 +97,11 @@ def raid_summary_html(db: Database, raid, title: str, tracking_on: bool, max_nam
             took = format_duration(e["replied_at"] - raid["started_at"])
             lines.append(f"{i}. {plain_name(e['username'], e['first_name'])}, {took}")
 
-    missed = [m for m in registered if m["user_id"] not in engaged_ids]
+    # Only a number: nobody is named in public for missing a raid.
+    missed = sum(1 for m in registered if m["user_id"] not in engaged_ids)
     if missed:
-        names = [plain_name(m["username"], m["name"]) for m in missed]
-        shown = ", ".join(names[:max_names])
-        if len(names) > max_names:
-            shown += f" and {len(names) - max_names} more"
         lines.append("")
-        lines.append(f"<b>Missed ({len(missed)})</b>")
-        lines.append(shown)
+        lines.append(f"<b>Missed:</b> {missed} registered {'member' if missed == 1 else 'members'}")
     if unregistered_count:
         lines.append("")
         lines.append(f"{unregistered_count} members aren't registered, so they can't be tracked.")

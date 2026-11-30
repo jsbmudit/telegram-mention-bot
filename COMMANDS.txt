@@ -256,7 +256,8 @@ KEEPING THE CHAT CLEAN
 
 AUTOMATIC THINGS
 ----------------
-- Raid summary when a raid ends: how many commented, the fastest, and who missed it.
+- Raid summary when a raid ends: how many commented, the fastest, and how many
+  missed it (just a number, nobody is named).
 - "CHAT UNLOCKED / RAID STILL ONGOING" when a lock ends while the raid runs:
   the link, how many have commented so far, why it unlocked and how long the
   raid still runs. It stays until the next 4-hour update or the end of the
