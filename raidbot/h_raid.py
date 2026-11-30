@@ -298,31 +298,63 @@ async def resolve_x_ids(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> Non
 # X's search only shows a post about 30 seconds after it's made, so each check
 # looks up to this far back from now. Anything newer is picked up next time.
 SEARCH_END_LAG = 30
-# The final check when a raid ends goes almost as close to "now" as X allows (end_time
-# must be at least 10 seconds in the past; 15 leaves room for clock differences),
-# so last-second comments still count.
-FINAL_SEARCH_END_LAG = 15
+# The final check when a raid ends goes closer to "now" (X allows 10 seconds at the
+# closest; 20 leaves room for clock differences), so last-moment comments still count.
+FINAL_SEARCH_END_LAG = 20
+# Each check also re-reads this much of the previous window, so a reply that X took
+# longer than usual to make searchable is still caught. Duplicates are ignored.
+SEARCH_OVERLAP = 30
+# How many fetches one check may make to catch up on a very busy thread
+# (each is up to 2,000 replies). Whatever is left is fetched on the next check.
+CATCH_UP_ROUNDS, FINAL_CATCH_UP_ROUNDS = 3, 10
+
+
+async def _fetch_step(x, db, raid_id: int, conv: str, end: int) -> bool:
+    """Fetch one window of replies and save them. True once everything up to `end` is fetched.
+
+    Normally the window runs from where the last check ended (searched_until, minus a
+    small overlap) to `end`. X sends the newest replies first and stops after its page
+    limit; if a window has more than that, the oldest part is remembered as a gap
+    ([searched_until, gap_end)) and fetched first next time, so nothing is ever skipped.
+    """
+    raid = db.get_raid(raid_id)
+    s, gap, done = raid["searched_until"], raid["gap_end"], raid["done_until"]
+    if gap is None and s is not None and s >= end:
+        return True
+    start = None if s is None else s - SEARCH_OVERLAP
+    stop = gap if gap is not None else end
+    found, complete = await x.thread_replies(conv, start_time=start, end_time=stop)
+    db.add_raid_replies(raid_id, found)
+    if not complete and found:
+        new_gap = int(min(r.created_at for r in found)) + 1
+        if gap is None or new_gap < gap:
+            db.update_raid(raid_id, gap_end=new_gap, done_until=done if gap is not None else end)
+            return False
+        log.warning("Raid #%s: more replies in one second than X returns at once; moving on.", raid["raid_no"])
+    if gap is not None:  # the gap is filled: everything up to done_until is fetched
+        db.update_raid(raid_id, searched_until=done, gap_end=None, done_until=None)
+        return done >= end
+    db.update_raid(raid_id, searched_until=end)
+    return True
 
 
 async def _fetch_and_credit(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str,
                             final: bool = False) -> int:
     """Fetch every new reply under the raid post, save them all, and credit registered members.
 
-    Each check covers one time window: from where the last check ended
-    (searched_until) up to 30 seconds ago, so every reply is fetched (and billed)
-    exactly once and nothing falls between checks. The first check has no start,
-    so it gets the whole thread. The window only moves on after the fetch worked.
+    Each check covers the time since the last one, up to 30 seconds ago (with a small
+    overlap), so nothing falls between checks. The first check has no start, so it
+    gets the whole thread. If a fetch fails, the window doesn't move and it's tried
+    again next time.
 
     Members are credited from every reply saved for the raid, not just the new
     ones, so someone who registers (or whose X account ID is found) mid-raid
     still gets credit for an earlier comment, without fetching anything again.
     """
     end = int(time.time()) - (FINAL_SEARCH_END_LAG if final else SEARCH_END_LAG)
-    start = raid["searched_until"]
-    if start is None or start < end:
-        found, _ = await x.search_replies(conv, start_time=start, end_time=end)
-        db.add_raid_replies(raid["id"], found)
-        db.update_raid(raid["id"], searched_until=end)
+    for _ in range(FINAL_CATCH_UP_ROUNDS if final else CATCH_UP_ROUNDS):
+        if await _fetch_step(x, db, raid["id"], conv, end):
+            break
     saved = [Reply(r["tweet_id"], r["author_id"], None, r["created_at"]) for r in db.raid_replies(raid["id"])]
     new = core.record_replies(db, raid, saved)
     db.update_raid(raid["id"], last_checked_at=time.time())
@@ -435,6 +467,7 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):
         return
+    db.clear_raid_replies(raid["id"])  # only needed while the raid runs; members are already credited
     lock = db.lock_for_raid(raid["id"])
     if lock:
         from .h_lock import finish_lock

@@ -148,7 +148,7 @@ DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
-                "updates_sent", "update_message_id", "bot_message"}
+                "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
 
 class Database:
@@ -176,6 +176,11 @@ class Database:
             # "Raid still ongoing" updates posted so far, and the latest one (replaced by the next).
             self.conn.execute("ALTER TABLE raids ADD COLUMN updates_sent INTEGER NOT NULL DEFAULT 0")
             self.conn.execute("ALTER TABLE raids ADD COLUMN update_message_id INTEGER")
+        if "gap_end" not in raid_cols:
+            # A window cut short by X's page limit: [searched_until, gap_end) is still to fetch,
+            # and everything up to done_until after it is already fetched.
+            self.conn.execute("ALTER TABLE raids ADD COLUMN gap_end INTEGER")
+            self.conn.execute("ALTER TABLE raids ADD COLUMN done_until INTEGER")
         if "bot_message" not in raid_cols:
             # 1 if the bot posted the raid's message (updates reply to it), 0 if it's someone's own message.
             self.conn.execute("ALTER TABLE raids ADD COLUMN bot_message INTEGER NOT NULL DEFAULT 1")
@@ -559,6 +564,9 @@ class Database:
             [(raid_id, r.tweet_id, r.author_id, r.created_at) for r in replies],
         )
         self.conn.commit()
+
+    def clear_raid_replies(self, raid_id: int) -> None:
+        self._run("DELETE FROM raid_replies WHERE raid_id = ?", (raid_id,))
 
     def raid_replies(self, raid_id: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM raid_replies WHERE raid_id = ? ORDER BY created_at", (raid_id,))

@@ -88,13 +88,18 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   nothing is missed. One search per raid per check.
 - Every reply fetched is saved for the raid. Members are credited from all saved replies, so someone who
   registers mid-raid, or whose X account ID is only found later, still gets credit for an earlier comment
-  without anything being fetched again. Spam and outsiders' replies are saved but never counted.
-- Each check covers one time window, from where the last check ended up to 30 seconds ago (X only shows
-  posts in search about 30 seconds after they're made). The next check starts exactly there, so every reply
-  is fetched and billed exactly once and nothing falls between checks. The first check has no start, so it
-  gets the whole thread. If a check fails, the window doesn't move and the next check fetches it.
-- The final check when a raid ends searches up to 15 seconds ago (X allows 10 at the closest; the extra 5
-  covers clock differences), so comments made in the last moments of a raid still count.
+  without anything being fetched again. Spam and outsiders' replies are saved but never counted. Saved
+  replies are cleared when the raid ends.
+- Each check covers the time since the last one, up to 30 seconds ago (X only shows posts in search about
+  30 seconds after they're made), plus 30 seconds of overlap with the previous check, so a reply X took
+  longer than usual to show is still caught. Nothing falls between checks. Most replies are fetched once;
+  the ones in the overlap can be fetched twice. The first check has no start, so it gets the whole thread.
+  If a check fails, the window doesn't move and the next check fetches it.
+- X returns at most 2,000 replies per fetch (newest first). If a window has more, the bot remembers the
+  older part it didn't get yet and fetches it first, oldest last, up to 3 fetches per check (10 for the final
+  check), so no comment is skipped on a very busy post.
+- The final check when a raid ends searches up to 20 seconds ago (X allows 10 at the closest; the extra
+  time covers clock differences), so comments made in the last moments of a raid still count.
 - Replies are matched to members by X account ID only; the search doesn't ask X for author profiles, which may be billed as user reads. Members who registered before the X key was set get their ID looked up once.
 - The post author's name for `{xname}` comes from X's free embed service first; the paid API is only used if that fails.
 - Only registered members count.

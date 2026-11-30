@@ -204,18 +204,27 @@ class XClient:
     async def search_replies(self, conversation_id: str, since_id: str | None = None,
                              max_pages: int = 20, start_time: float | None = None,
                              end_time: float | None = None) -> tuple[list[Reply], str | None]:
-        """Every reply in the post's thread. Returns (replies, newest_id).
+        """Every reply in the post's thread. Returns (replies, newest_id)."""
+        replies, newest, _ = await self._search(f"conversation_id:{conversation_id} is:reply", since_id,
+                                                max_pages, start_time, end_time)
+        return replies, newest
 
-        start_time (included) and end_time (excluded) limit it to a time window,
-        so each reply is fetched (and billed) once. Uses recent search, which
-        covers 7 days, plenty for a 12 hour raid.
+    async def thread_replies(self, conversation_id: str, start_time: float | None = None,
+                             end_time: float | None = None, max_pages: int = 20) -> tuple[list[Reply], bool]:
+        """Every reply in the post's thread made in [start_time, end_time).
+
+        Returns (replies, complete). X sends the newest first, 100 per page; after
+        max_pages it stops, and complete is False: the replies older than the
+        oldest one returned still need fetching. Uses recent search, which covers
+        7 days, plenty for a 12 hour raid.
         """
-        return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages,
-                                  start_time, end_time)
+        replies, _, complete = await self._search(f"conversation_id:{conversation_id} is:reply", None,
+                                                  max_pages, start_time, end_time)
+        return replies, complete
 
     async def _search(self, query: str, since_id: str | None, max_pages: int,
                       start_time: float | None = None, end_time: float | None = None,
-                      ) -> tuple[list[Reply], str | None]:
+                      ) -> tuple[list[Reply], str | None, bool]:
         # No author profiles are requested: X may bill each profile as a user
         # read. Replies are matched to members by X account ID instead.
         params = {
@@ -231,6 +240,7 @@ class XClient:
             params["end_time"] = x_time(end_time)
         replies: list[Reply] = []
         newest_id = None
+        complete = False
         for _ in range(max_pages):
             data = await self._get("/tweets/search/recent", params)
             meta = data.get("meta") or {}
@@ -247,6 +257,7 @@ class XClient:
                 )
             token = meta.get("next_token")
             if not token:
+                complete = True
                 break
             params["next_token"] = token
-        return replies, newest_id
+        return replies, newest_id, complete

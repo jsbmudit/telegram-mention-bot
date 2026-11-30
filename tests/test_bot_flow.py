@@ -136,16 +136,24 @@ class FakeX:
         self.post_info_calls = getattr(self, "post_info_calls", 0) + 1
         return tweet_id, PostAuthor(name="Andyyy", username="andyyy")
 
-    async def search_replies(self, conversation_id, since_id=None, start_time=None, end_time=None):
-        """Like X: every reply in the thread made at or after start_time, without author names.
-        (end_time is ignored here: test replies are timestamped "now", which real X would only
-        show 30 seconds later.)"""
+    cap = None          # set to model X's page limit: at most this many replies per fetch
+    honor_end = False   # set to model end_time (test replies are usually timestamped "now")
+
+    async def thread_replies(self, conversation_id, start_time=None, end_time=None, max_pages=20):
+        """Like X: every reply in [start_time, end_time), newest first, without author names.
+        With cap, only the newest `cap` come back and complete is False if there were more."""
         self.search_start = getattr(self, "search_start", []) + [start_time]
         self.search_end = getattr(self, "search_end", []) + [end_time]
-        found = [dataclasses.replace(r, author_username=None)  # real X's results carry no names
-                 for r in self.replies if start_time is None or r.created_at >= start_time]
+        found = sorted((dataclasses.replace(r, author_username=None)  # real X's results carry no names
+                        for r in self.replies
+                        if (start_time is None or r.created_at >= start_time)
+                        and (not self.honor_end or end_time is None or r.created_at < end_time)),
+                       key=lambda r: -r.created_at)
+        complete = self.cap is None or len(found) <= self.cap
+        if self.cap is not None:
+            found = found[:self.cap]
         self.returned = getattr(self, "returned", 0) + len(found)  # what X would bill for
-        return found, (max((r.tweet_id for r in found), key=int) if found else None)
+        return found, complete
 
     async def close(self):
         pass
@@ -967,9 +975,10 @@ async def _whole_thread_fetched_once_and_late_credit(tmp_path):
         assert db.engagement_count(raid["id"]) == 1 and len(db.raid_replies(raid["id"])) == 3
         first_end = x.search_end[0]
 
-        # Next minute: only the new window is asked for, so nothing is fetched (or billed) twice.
+        # Next minute: only the new window (plus 30 seconds of overlap) is asked for,
+        # so the earlier replies aren't fetched (or billed) again.
         await check()
-        assert x.search_start == [first_end] and x.returned == 0
+        assert x.search_start == [first_end - 30] and x.returned == 0
 
         # Bob registers: his earlier comment is counted from the saved replies, nothing fetched again.
         await h.register(BOB, "bobx", wallet(2))
@@ -980,7 +989,7 @@ async def _whole_thread_fetched_once_and_late_credit(tmp_path):
         db.upsert_user_profile(13, "newbie", "Newbie")
         db.upsert_member(chat_id, 13, "newbie", "Newbie")
         db.register_user(13, "newbie", "Newbie", "newbiex", None, wallet(3))
-        x.replies.append(Reply("9600", "333", None, now()))
+        x.replies.append(Reply("9600", "333", None, now() - 45))
         await check()
         assert x.returned == 1 and db.engagement_count(raid["id"]) == 2  # fetched, but no ID to match yet
         db.set_x_user_id(13, "333")
@@ -989,28 +998,37 @@ async def _whole_thread_fetched_once_and_late_credit(tmp_path):
 
         # A failed fetch doesn't move the window; the next check fetches the missed time once.
         before = db.get_raid(raid["id"])["searched_until"]
-        real_search = x.search_replies
+        real_search = x.thread_replies
 
         async def broken(*args, **kwargs):
             raise XRateLimited(now() + 60)
 
-        x.search_replies = broken
+        x.thread_replies = broken
         x.replies.append(Reply("9700", "999", None, now() + 10))
         try:
             await check()
         finally:
-            x.search_replies = real_search
+            x.thread_replies = real_search
         assert db.get_raid(raid["id"])["searched_until"] == before
         h.app.bot_data["x_paused_until"] = 0
         await check()
-        assert x.search_start == [before] and x.returned == 1
+        assert x.search_start == [before - 30] and x.returned == 1
 
-        # The final check when the raid ends goes right up to 15 seconds ago.
+        # A comment X only made searchable after its window was checked: the overlap still catches it.
+        db.upsert_user_profile(14, "rando", "Rando")
+        db.upsert_member(chat_id, 14, "rando", "Rando")
+        db.register_user(14, "rando", "Rando", "randox", "444", wallet(4))
+        last_end = db.get_raid(raid["id"])["searched_until"]
+        x.replies.append(Reply("9800", "444", None, last_end - 10))  # made inside the last window, shown late
+        await check()
+        assert db.engagement_count(raid["id"]) == 4
+
+        # The final check when the raid ends goes up to 20 seconds ago, and saved replies are cleared.
         offset[0] += 60
         x.search_end = []
         await h.send(ADMIN, "/endraid")
-        assert x.search_end and abs(x.search_end[-1] - (now() - 15)) < 2
-        assert db.get_raid(raid["id"])["status"] == "ended"
+        assert x.search_end and abs(x.search_end[-1] - (now() - 20)) < 2
+        assert db.get_raid(raid["id"])["status"] == "ended" and db.raid_replies(raid["id"]) == []
     finally:
         h_raid.time = time
     await h.app.shutdown()
@@ -1211,3 +1229,56 @@ def test_unlock_wording_edge_cases(tmp_path):
     text = core.unlock_ongoing_html(db, raid, lock, "unlocked by an admin", late, True)
     assert "Unlocked by an admin. The raid ends in under a minute." in text and "another under" not in text
     db.close()
+
+
+def test_busy_thread_never_loses_replies(tmp_path):
+    asyncio.run(_busy_thread_never_loses_replies(tmp_path))
+
+
+async def _busy_thread_never_loses_replies(tmp_path):
+    """X returns at most a page limit of replies per fetch, newest first. A window with more than
+    that is finished on later fetches (oldest part first), so no comment is ever skipped."""
+    import types
+    import raidbot.h_raid as h_raid
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    # 20 registered members, each with one comment spread over the last hour.
+    for i in range(20):
+        uid = 100 + i
+        db.upsert_user_profile(uid, f"m{i}", f"M{i}")
+        db.upsert_member(chat_id, uid, f"m{i}", f"M{i}")
+        db.register_user(uid, f"m{i}", f"M{i}", f"mx{i}", str(5000 + i), wallet(10 + i))
+    base = int(time.time()) - 3600  # X's times are whole seconds
+    x.replies = [Reply(str(7000 + i), str(5000 + i), None, base + i * 60) for i in range(20)]
+    x.cap, x.honor_end = 3, True  # only 3 replies per fetch, like a page limit
+
+    offset = [0]
+    real_time = time.time
+    h_raid.time = types.SimpleNamespace(time=lambda: real_time() + offset[0])
+    try:
+        checks = 0
+        while db.engagement_count(raid["id"]) < 20 and checks < 10:
+            offset[0] += 60
+            db.update_raid(raid["id"], last_checked_at=0)
+            await tracking_job(h.ctx)
+            checks += 1
+        # A few fetches per check, 3 replies each (each fetch re-reads the oldest second, in case
+        # several replies share it): all 20 arrive within a few checks and none is skipped.
+        assert db.engagement_count(raid["id"]) == 20 and checks <= 5
+        assert len(db.raid_replies(raid["id"])) == 20
+        after = db.get_raid(raid["id"])
+        assert after["gap_end"] is None and after["searched_until"] is not None  # caught up
+
+        # New comments after catching up are fetched normally.
+        x.replies.append(Reply("7999", "5000", None, h_raid.time.time() - 40))
+        offset[0] += 60
+        db.update_raid(raid["id"], last_checked_at=0)
+        await tracking_job(h.ctx)
+        assert "7999" in [r["tweet_id"] for r in db.raid_replies(raid["id"])]
+    finally:
+        h_raid.time = time
+    await h.app.shutdown()
