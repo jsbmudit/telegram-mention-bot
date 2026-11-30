@@ -257,7 +257,12 @@ KEEPING THE CHAT CLEAN
 AUTOMATIC THINGS
 ----------------
 - Raid summary when a raid ends: how many commented, the fastest, and who missed it.
-- Lock summary when a lock ends, whether the target was reached, time ran out or an admin unlocked.
-  It stays until the raid ends, then the final raid summary replaces it.
+- "CHAT UNLOCKED / RAID STILL ONGOING" when a lock ends while the raid runs:
+  the link, how many have commented so far, why it unlocked and how long the
+  raid still runs. It stays until the raid ends, then the final summary
+  replaces it.
+- "RAID STILL ONGOING" every 4 hours while a raid runs, as a reply to the raid
+  message: the link, time left and how many have commented so far. No tags.
+  Each one replaces the previous one, and the final summary removes the last.
 - Welcome message for new members, with a Register button.
 - New members are added to the tag list automatically, and people who leave are removed.

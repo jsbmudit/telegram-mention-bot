@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -385,6 +385,36 @@ async def tracking_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             await refresh_lock_notice(context, lock)
 
 
+# ---------------------------------------------------------------- updates while a raid runs
+
+async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float) -> None:
+    """Every few hours (4 by default) post "raid still ongoing" with the link and the count so far.
+
+    Posted as a reply to the raid's message, with no tags. Each update replaces the
+    previous one, and the final summary removes the last. None is posted at or after
+    the raid's end, since the final summary covers that.
+    """
+    every = get_cfg(context).raid_update_interval
+    if not every:
+        return
+    due = int((now - raid["started_at"]) // every)
+    if due <= raid["updates_sent"] or raid["started_at"] + due * every >= raid["ends_at"]:
+        return
+    db = get_db(context)
+    db.update_raid(raid["id"], updates_sent=due)  # recorded first, so a failure is never retried every minute
+    text = core.raid_update_html(db, raid, now, tracking_on=bool(get_x(context)))
+    reply = ReplyParameters(raid["message_id"], allow_sending_without_reply=True) if raid["message_id"] else None
+    try:
+        sent = await context.bot.send_message(raid["chat_id"], text, parse_mode=ParseMode.HTML,
+                                              disable_web_page_preview=True, reply_parameters=reply)
+    except TelegramError as e:
+        log.warning("Couldn't post the raid update in chat %s: %s", raid["chat_id"], e)
+        return
+    if raid["update_message_id"]:
+        await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+    db.update_raid(raid["id"], update_message_id=sent.message_id)
+
+
 # ---------------------------------------------------------------- ending
 
 async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> None:
@@ -413,10 +443,15 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
     except TelegramError as e:
         log.warning("Couldn't post the raid summary in chat %s: %s", raid["chat_id"], e)
         return
-    # The final summary replaces any "Chat unlocked" summaries posted during the raid.
+    # The final summary replaces any "Chat unlocked" summaries and the latest
+    # "raid still ongoing" update posted during the raid.
     for done in db.lock_summaries_for_raid(raid["id"]):
         await safe_delete(context, raid["chat_id"], done["summary_message_id"])
         db.set_lock_summary(done["id"], None)
+    raid = db.get_raid(raid["id"])
+    if raid["update_message_id"]:
+        await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+        db.update_raid(raid["id"], update_message_id=None)
 
 
 async def endraid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -9,7 +9,7 @@ from datetime import timedelta
 
 from .db import Database
 from .utils import (
-    chunk, csv_safe, format_duration, mention_html, plain_name, utc_str, week_start,
+    chunk, csv_safe, format_duration, mention_html, minutes_left, plain_name, utc_str, week_start,
 )
 from .xapi import Reply
 
@@ -134,6 +134,54 @@ def raid_summary_html(db: Database, raid, title: str, tracking_on: bool, max_nam
         lines.append("")
         lines.append(f"{unregistered_count} members aren't registered, so they can't be tracked.")
     return "\n".join(lines)
+
+
+RAID_ONGOING_LINE = "🚨 <b>RAID STILL ONGOING</b> 🚨"
+
+
+def _progress_line(db: Database, raid, tracking_on: bool) -> str:
+    if not tracking_on:
+        return "Comment tracking is off because no X API key is set."
+    registered = sum(1 for m in db.list_members(raid["chat_id"]) if m["registered"])
+    return f"💬 {db.engagement_count(raid['id'])} of {registered} registered members have commented so far"
+
+
+def unlock_ongoing_html(db: Database, raid, lock, reason: str, now: float, tracking_on: bool) -> str:
+    """Posted when a lock ends while its raid keeps running. Short on purpose:
+    the fastest and missed lists only come in the final summary."""
+    left = minutes_left(raid["ends_at"] - now)
+    if reason == "target reached":
+        why = f"🎯 Target hit: {lock['target']} members commented! Keep it going, the raid runs for another {left}."
+    elif reason == "time ran out":
+        length = minutes_left(lock["ends_at"] - lock["started_at"])
+        why = f"⏱ The {length} lock is over. Keep the comments coming, the raid runs for another {left}."
+    elif reason == "unlocked by an admin":
+        why = f"🔓 Unlocked by an admin. The raid runs for another {left}."
+    else:
+        why = f"The raid runs for another {left}."
+    return "\n".join([
+        "🔓 <b>CHAT UNLOCKED</b>",
+        RAID_ONGOING_LINE,
+        "",
+        f"Raid #{raid['raid_no']}: {raid['url']}",
+        _progress_line(db, raid, tracking_on),
+        "",
+        why,
+    ])
+
+
+def raid_update_html(db: Database, raid, now: float, tracking_on: bool) -> str:
+    """The reminder posted every few hours while a raid runs (no tags, no names)."""
+    return "\n".join([
+        RAID_ONGOING_LINE,
+        "",
+        f"Raid #{raid['raid_no']} · {minutes_left(raid['ends_at'] - now)} left",
+        raid["url"],
+        "",
+        _progress_line(db, raid, tracking_on),
+        "",
+        "Haven't commented yet? There's still time 👆",
+    ])
 
 
 # ---------------------------------------------------------------- leaderboard

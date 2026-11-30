@@ -325,7 +325,11 @@ async def _full_raid_flow(tmp_path):
     restored = json.loads(restored) if isinstance(restored, str) else restored
     assert restored.get("can_send_messages") is True and restored.get("can_send_photos") is False
     summary = tg.texts()[-1]
-    assert "Chat unlocked: target reached" in summary and "Commented: 2 of 2" in summary
+    # The raid keeps going, so the unlock message says so, without fastest/missed lists.
+    assert summary.startswith("🔓 <b>CHAT UNLOCKED</b>\n🚨 <b>RAID STILL ONGOING</b> 🚨")
+    assert "2 of 2 registered members have commented so far" in summary
+    assert "🎯 Target hit: 2 members commented!" in summary and "the raid runs for another 12h" in summary
+    assert "Fastest" not in summary and "Missed" not in summary and "time ran out" not in summary
     assert db.active_lock(CHAT["id"]) is None
     unlock_summary_id = db.lock_summaries_for_raid(raid["id"])[0]["summary_message_id"]
     assert unlock_summary_id
@@ -519,7 +523,7 @@ async def _cleanup_and_named_templates(tmp_path):
     await h.send(ADMIN, "/raidunlock")
     assert notice_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
     summary = tg.texts()[-1]
-    assert "Chat unlocked" in summary
+    assert "CHAT UNLOCKED" in summary and "RAID STILL ONGOING" in summary and "Unlocked by an admin" in summary
     assert all(r["message_id"] != notice_id for r in db.due_deletes(time.time() + 10 ** 6))
 
     # The fast delete job actually removes due messages.
@@ -1059,4 +1063,125 @@ async def _member_reply_search_window_and_failures(tmp_path):
     assert db.engagement_count(raid["id"]) == 2
     # When the raid ends, its search memory is cleared.
     assert raid["id"] not in h.app.bot_data["raid_watched"]
+    await h.app.shutdown()
+
+
+def test_raid_updates_and_unlock_message(tmp_path):
+    asyncio.run(_raid_updates_and_unlock_message(tmp_path))
+
+
+async def _raid_updates_and_unlock_message(tmp_path):
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    db.add_engagement(raid["id"], 11, "9001", "https://x.com/AliceX/status/9001", raid["started_at"] + 20)
+
+    # Lock times out while the raid keeps going: "raid still ongoing", the lock length and time left.
+    await h.send(ADMIN, "/raidlock 5 30m")
+    # 31 minutes pass: move the lock's start and end back together.
+    db.conn.execute("UPDATE locks SET started_at = started_at - 1860, ends_at = ends_at - 1860 WHERE active = 1")
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    msg = [t for t in tg.texts() if "CHAT UNLOCKED" in t]
+    assert len(msg) == 1
+    assert "RAID STILL ONGOING" in msg[0] and "1 of 1 registered members have commented so far" in msg[0]
+    assert "⏱ The 30 min lock is over. Keep the comments coming, the raid runs for another 12h." in msg[0]
+    assert "Fastest" not in msg[0] and "Missed" not in msg[0]
+
+    def age(hours):
+        """Pretend the raid started this many hours ago (it still lasts 12 hours)."""
+        started = time.time() - hours * 3600
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (started, started + 12 * 3600, raid["id"]))
+        db.conn.commit()
+
+    def updates():
+        return [p for p in tg.of("sendMessage") if p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>")]
+
+    # Before 4 hours: nothing.
+    age(3.9)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # At 4 hours: one update, as a reply to the raid's pinned message, with the link and count. No tags.
+    age(4.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    first = updates()
+    assert len(first) == 1
+    text = first[0]["text"]
+    assert f"Raid #1 · 8h left" in text and POST in text
+    assert "1 of 1 registered members have commented so far" in text
+    assert text.endswith("Haven't commented yet? There's still time 👆") and "@" not in text.replace(POST, "")
+    reply = first[0]["reply_parameters"]
+    reply = json.loads(reply) if isinstance(reply, str) else reply
+    assert reply["message_id"] == raid["message_id"]
+    first_id = db.get_raid(raid["id"])["update_message_id"]
+    assert first_id
+
+    # Same 4-hour slot again: nothing new.
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # At 8 hours: a new update, and the 4-hour one is deleted.
+    age(8.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert len(updates()) == 1 and "4h left" in updates()[0]["text"]
+    assert first_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    second_id = db.get_raid(raid["id"])["update_message_id"]
+
+    # Near the end (11h59m): no update at 12 hours, the final summary covers it.
+    age(11.98)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # The raid ends: the final summary has the full details and removes the last update.
+    age(12.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    final = [t for t in tg.texts() if "Raid #1 is over" in t]
+    assert len(final) == 1 and "Fastest" in final[0]
+    assert second_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    assert db.get_raid(raid["id"])["update_message_id"] is None
+    await h.app.shutdown()
+
+
+def test_raid_updates_catch_up_once_and_can_be_off(tmp_path):
+    asyncio.run(_raid_updates_catch_up_once_and_can_be_off(tmp_path))
+
+
+async def _raid_updates_catch_up_once_and_can_be_off(tmp_path):
+    import dataclasses
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    await h.send(ADMIN, "/addusers @alice")
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(CHAT["id"])
+    started = time.time() - 9 * 3600  # the bot was offline through the 4h and 8h marks
+    db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?", (started, started + 12 * 3600, raid["id"]))
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    await housekeeping_job(h.ctx)
+    assert sum(p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>") for p in tg.of("sendMessage")) == 1  # just one
+    assert db.get_raid(raid["id"])["updates_sent"] == 2
+
+    # RAID_UPDATE_HOURS=0 turns the updates off.
+    h.app.bot_data["cfg"] = dataclasses.replace(h.app.bot_data["cfg"], raid_update_interval=0)
+    db.update_raid(raid["id"], updates_sent=0)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert not any(p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>") for p in tg.of("sendMessage"))
     await h.app.shutdown()

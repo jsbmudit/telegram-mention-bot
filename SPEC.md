@@ -118,9 +118,16 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 ## 7. Summaries
 
-- Posted when a lock ends, whatever ended it, and when a raid ends.
-- When the raid ends, its "Chat unlocked" summaries are deleted and only the final raid summary stays.
-- Contents: how many commented, the fastest commenters, and who missed it.
+- When a lock ends and the raid is still running, the bot posts a short "CHAT UNLOCKED / RAID STILL ONGOING"
+  message: the raid link, how many registered members have commented so far, why it unlocked (target hit,
+  lock time over, or an admin unlocked) and how long the raid still runs. No fastest or missed lists.
+- While a raid runs, every 4 hours (`RAID_UPDATE_HOURS`, 0 turns it off) the bot posts "RAID STILL ONGOING"
+  with the link, the time left and how many have commented so far. It's a reply to the raid's message and
+  tags nobody. Each update replaces the previous one. None is posted at the very end. If the bot was offline
+  through several update times, it posts just one when it's back.
+- When the raid ends, the final summary is posted: how many commented, the fastest commenters and who missed
+  it. The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
+- Telegram doesn't let bots change text size, so headings use bold capitals and emoji to stand out.
 - Names in summaries and leaderboards are written without @, so they don't ping people again.
 
 ## 8. CSV reports (admins only, sent privately)

@@ -247,3 +247,14 @@ def test_search_window_is_sent_to_x():
     assert seen[0]["query"] == "conversation_id:500 is:reply (from:101 OR from:BobX)"
     assert seen[0]["start_time"] == "2025-11-30T18:40:00Z" and seen[0]["end_time"] == "2025-11-30T18:41:00Z"
     assert "start_time" not in seen[1] and "since_id" not in seen[1]
+
+
+def test_raid_update_setting(monkeypatch):
+    from raidbot.config import load_config
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x" * 10)  # placeholder, not a token
+    monkeypatch.delenv("RAID_UPDATE_HOURS", raising=False)
+    assert load_config().raid_update_interval == 4 * 3600
+    monkeypatch.setenv("RAID_UPDATE_HOURS", "3")
+    assert load_config().raid_update_interval == 3 * 3600
+    monkeypatch.setenv("RAID_UPDATE_HOURS", "0")
+    assert load_config().raid_update_interval == 0

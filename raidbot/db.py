@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS bot_state (
 DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week"}
-_RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until"}
+_RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
+                "updates_sent", "update_message_id"}
 
 
 class Database:
@@ -160,6 +161,10 @@ class Database:
         if "searched_until" not in raid_cols:
             # End of the last time window whose replies were all fetched (seconds since 1970).
             self.conn.execute("ALTER TABLE raids ADD COLUMN searched_until INTEGER")
+        if "updates_sent" not in raid_cols:
+            # "Raid still ongoing" updates posted so far, and the latest one (replaced by the next).
+            self.conn.execute("ALTER TABLE raids ADD COLUMN updates_sent INTEGER NOT NULL DEFAULT 0")
+            self.conn.execute("ALTER TABLE raids ADD COLUMN update_message_id INTEGER")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")

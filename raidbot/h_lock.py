@@ -151,7 +151,10 @@ async def finish_lock(context: ContextTypes.DEFAULT_TYPE, lock, reason: str, pos
     if lock["message_id"]:
         await safe_delete(context, chat_id, lock["message_id"])
     raid = db.get_raid(lock["raid_id"])
-    if post_summary and raid:
+    if post_summary and raid and raid["status"] == "active":
+        # The raid keeps going: say so clearly. Fastest/missed lists wait for the final summary.
+        text = core.unlock_ongoing_html(db, raid, lock, reason, time.time(), tracking_on=bool(get_x(context)))
+    elif post_summary and raid:
         title = f"Chat unlocked: {reason}"
         text = core.raid_summary_html(db, raid, title, tracking_on=bool(get_x(context)))
     else:
