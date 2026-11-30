@@ -81,29 +81,6 @@ class Post:
     kind: str = "post"  # post, reply, repost or quote
 
 
-SEARCH_QUERY_LIMIT = 512  # X's longest recent-search query on self-serve plans
-
-
-def _author_query(conversation_id: str, accounts: list[str]) -> str:
-    """'conversation_id:123 is:reply (from:alice OR from:42)'. from: takes an X name or account ID."""
-    return f"conversation_id:{conversation_id} is:reply (" + " OR ".join(f"from:{a}" for a in accounts) + ")"
-
-
-def author_batches(conversation_id: str, accounts: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[list[str]]:
-    """Split accounts into groups whose search query fits within X's length limit."""
-    batches: list[list[str]] = []
-    for account in accounts:
-        if batches and len(_author_query(conversation_id, batches[-1] + [account])) <= limit:
-            batches[-1].append(account)
-        else:
-            batches.append([account])
-    return batches
-
-
-def author_queries(conversation_id: str, accounts: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[str]:
-    return [_author_query(conversation_id, b) for b in author_batches(conversation_id, accounts, limit)]
-
-
 def x_time(ts: float) -> str:
     """Seconds since 1970 as the time format X's search wants."""
     return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -225,27 +202,16 @@ class XClient:
         return tweet.get("conversation_id")
 
     async def search_replies(self, conversation_id: str, since_id: str | None = None,
-                             max_pages: int = 10, authors: list[str] | None = None,
-                             start_time: float | None = None, end_time: float | None = None,
-                             ) -> tuple[list[Reply], str | None]:
-        """Replies in the post's thread. Returns (replies, newest_id).
+                             max_pages: int = 20, start_time: float | None = None,
+                             end_time: float | None = None) -> tuple[list[Reply], str | None]:
+        """Every reply in the post's thread. Returns (replies, newest_id).
 
-        With authors (X names or account IDs), only replies from those accounts
-        are fetched, so X only bills for those posts and spam is never read.
-        start_time (included) and end_time (excluded) limit it to a time window.
-        Uses recent search, which covers 7 days, plenty for a 12 hour raid.
+        start_time (included) and end_time (excluded) limit it to a time window,
+        so each reply is fetched (and billed) once. Uses recent search, which
+        covers 7 days, plenty for a 12 hour raid.
         """
-        if authors is None:
-            return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages,
-                                      start_time, end_time)
-        replies: list[Reply] = []
-        newest_id = None
-        for query in author_queries(conversation_id, authors):
-            found, newest = await self._search(query, since_id, max_pages, start_time, end_time)
-            replies += found
-            if newest and (newest_id is None or int(newest) > int(newest_id)):
-                newest_id = newest
-        return replies, newest_id
+        return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages,
+                                  start_time, end_time)
 
     async def _search(self, query: str, since_id: str | None, max_pages: int,
                       start_time: float | None = None, end_time: float | None = None,

@@ -36,22 +36,6 @@ def build_tag_messages(db: Database, chat_id: int, batch_size: int = 5,
 
 # ---------------------------------------------------------------- tracking
 
-def accounts_to_watch(db: Database, raid) -> list[str]:
-    """Who to ask X about: X account IDs of the group's registered members not yet counted for this raid.
-
-    Account IDs never change, even if someone renames on X. A member whose ID isn't
-    known yet is left out: X's search results don't include names, so their replies
-    couldn't be matched and would only be billed. The bot keeps trying to look the ID
-    up, and once found they're searched in full. Someone already counted is left out
-    too, so each check gets cheaper as the raid goes on.
-    """
-    done = {e["user_id"] for e in db.engagements(raid["id"])}
-    ids = {str(m["x_user_id"]) for m in db.list_members(raid["chat_id"])
-           if m["registered"] and m["user_id"] is not None and m["user_id"] not in done
-           and m["x_user_id"] and str(m["x_user_id"]).isdigit()}
-    return sorted(ids)
-
-
 def record_replies(db: Database, raid, replies: list[Reply]) -> int:
     """Credit replies to registered members of the raid's group. Returns new count."""
     by_x_id, by_handle, handles = {}, {}, {}

@@ -176,16 +176,12 @@ def test_feeds_get_pin_column_on_old_databases(tmp_path):
     assert db.feeds_for_chat(CHAT)[0]["pin"] == 1
 
 
-def test_only_uncounted_registered_members_are_watched(tmp_path):
+def test_raid_replies_are_saved_once_in_time_order(tmp_path):
     db = setup_db(tmp_path)
-    for i, handle, x_id in ((1, "AliceX", "101"), (2, "BobX", "102"), (3, "bad handle!", None), (5, "EveX", None)):
-        db.upsert_user_profile(i, f"u{i}", f"U{i}")
-        db.upsert_member(CHAT, i, f"u{i}", f"U{i}")
-        db.register_user(i, f"u{i}", f"U{i}", handle, x_id, wallet(i))
-    db.upsert_member(CHAT, 4, "carol", "Carol")  # in the group but not registered
     raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
-    # Searched by X account ID (survives renames). Members whose ID isn't known yet (3 and Eve)
-    # are skipped: X's results carry no names, so their replies couldn't be matched, only billed.
-    assert core.accounts_to_watch(db, raid) == ["101", "102"]
-    db.add_engagement(raid["id"], 1, "a1", "https://x.com/AliceX/status/a1", raid["started_at"] + 5)
-    assert core.accounts_to_watch(db, raid) == ["102"]  # Alice is counted, so she's no longer searched
+    db.add_raid_replies(raid["id"], [Reply("2", "111", None, 20.0), Reply("1", "222", None, 10.0)])
+    db.add_raid_replies(raid["id"], [Reply("2", "111", None, 20.0)])  # fetched again: not duplicated
+    rows = db.raid_replies(raid["id"])
+    assert [r["tweet_id"] for r in rows] == ["1", "2"] and rows[0]["author_id"] == "222"
+    other = db.create_raid(CHAT, "501", "https://x.com/p/status/501", 1, 3600, 11)
+    assert db.raid_replies(other["id"]) == []  # kept per raid

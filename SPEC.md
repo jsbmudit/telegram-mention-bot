@@ -84,23 +84,17 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 ## 5. Tracking (X API)
 
 - While a raid is live, the bot checks the post's replies every minute (`TRACK_INTERVAL_MINUTES`, also every minute while the chat is locked, `LOCK_CHECK_INTERVAL_MINUTES`).
-- It only asks X for replies from the group's registered members who haven't been counted for that raid yet
-  (`conversation_id:<post> is:reply (from:<account ID> OR ...)`). Spam and outsiders' replies are never
-  fetched or paid for. Members are split over several searches to stay within X's 512 character query limit.
-  Once someone is counted they're left out, so checks get cheaper as the raid goes on, and with nobody left
-  to look for, no search is made at all.
-- Members are searched by their X account ID, which never changes, so renaming on X doesn't matter. A member
-  whose ID isn't known yet is skipped (X's results don't include names, so their replies couldn't be matched,
-  only billed). The bot keeps looking the ID up, and once it's found they're searched in full.
-- Every search in a check covers the same time window, from where the last check ended up to 30 seconds ago
-  (X only shows posts in search about 30 seconds after they're made). The next check starts exactly there,
-  so nothing is missed between searches and nothing is fetched or billed twice. Each search's replies are
-  credited straight away, and the window only moves forward once every search in the check worked.
+- Each check fetches every reply under the raid post (`conversation_id:<post> is:reply`), from anyone, so
+  nothing is missed. One search per raid per check.
+- Every reply fetched is saved for the raid. Members are credited from all saved replies, so someone who
+  registers mid-raid, or whose X account ID is only found later, still gets credit for an earlier comment
+  without anything being fetched again. Spam and outsiders' replies are saved but never counted.
+- Each check covers one time window, from where the last check ended up to 30 seconds ago (X only shows
+  posts in search about 30 seconds after they're made). The next check starts exactly there, so every reply
+  is fetched and billed exactly once and nothing falls between checks. The first check has no start, so it
+  gets the whole thread. If a check fails, the window doesn't move and the next check fetches it.
 - The final check when a raid ends searches up to 15 seconds ago (X allows 10 at the closest; the extra 5
   covers clock differences), so comments made in the last moments of a raid still count.
-- A member new to the raid (just registered, or after the bot restarted) gets one search of the whole thread,
-  so a reply they made before registering still counts.
-- X bills per post returned, not per search, so the extra searches don't add cost.
 - Replies are matched to members by X account ID only; the search doesn't ask X for author profiles, which may be billed as user reads. Members who registered before the X key was set get their ID looked up once.
 - The post author's name for `{xname}` comes from X's free embed service first; the paid API is only used if that fails.
 - Only registered members count.

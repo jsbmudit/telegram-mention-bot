@@ -176,59 +176,12 @@ def test_minutes_left_and_progress_bar():
     assert progress_bar(15, 10) == "🟩" * 10  # never more than full
 
 
-def test_author_queries_stay_within_x_limit():
-    from raidbot.xapi import SEARCH_QUERY_LIMIT, author_queries
-    assert author_queries("123", ["alice", "bob"]) == ["conversation_id:123 is:reply (from:alice OR from:bob)"]
-    handles = [f"member{n:07d}xyz"[:15] for n in range(60)]  # 60 handles of the longest allowed length
-    queries = author_queries("2127469353553789027", handles)
-    assert len(queries) > 1
-    assert all(len(q) <= SEARCH_QUERY_LIMIT for q in queries)
-    assert all(q.startswith("conversation_id:2127469353553789027 is:reply (") and q.endswith(")") for q in queries)
-    found = [t for q in queries for t in q[q.index("(") + 1:-1].split(" OR ")]
-    assert found == [f"from:{h}" for h in handles]  # every handle exactly once, in order
-    assert author_queries("1", []) == []
-
-
-def test_reply_search_for_members_only():
-    """With authors, X is asked only for those accounts' replies, in batches, without since_id."""
-    import asyncio
-    import httpx
-    from raidbot.xapi import XClient
-
-    seen = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        params = dict(request.url.params)
-        seen.append(params)
-        n = len(seen)
-        return httpx.Response(200, json={
-            "data": [{"id": str(100 + n), "author_id": str(n), "created_at": "2026-11-24T10:00:00.000Z"}],
-            "meta": {"newest_id": str(100 + n), "result_count": 1},
-        })
-
-    async def run():
-        client = XClient("unused")
-        await client._client.aclose()
-        client._client = httpx.AsyncClient(base_url="https://api.x.com/2", transport=httpx.MockTransport(handler))
-        handles = [f"h{n:014d}" for n in range(40)]
-        result = await client.search_replies("500", since_id="8", authors=handles)
-        await client.close()
-        return result
-
-    replies, newest = asyncio.run(run())
-    assert len(seen) >= 2 and len(replies) == len(seen)  # one search per batch
-    assert all("from:" in p["query"] and "is:reply" in p["query"] and len(p["query"]) <= 512 for p in seen)
-    assert all("expansions" not in p and "user.fields" not in p for p in seen)
-    assert newest == str(100 + len(seen))  # the newest across all batches
-
-
 def test_search_window_is_sent_to_x():
     import asyncio
     import httpx
-    from raidbot.xapi import XClient, author_batches, x_time
+    from raidbot.xapi import XClient, x_time
 
     assert x_time(1764528000) == "2025-11-30T18:40:00Z"
-    assert author_batches("1", ["a", "b"]) == [["a", "b"]] and author_batches("1", []) == []
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -239,12 +192,13 @@ def test_search_window_is_sent_to_x():
         client = XClient("unused")
         await client._client.aclose()
         client._client = httpx.AsyncClient(base_url="https://api.x.com/2", transport=httpx.MockTransport(handler))
-        await client.search_replies("500", authors=["101", "BobX"], start_time=1764528000, end_time=1764528060)
-        await client.search_replies("500", authors=["101"], end_time=1764528060)
+        await client.search_replies("500", start_time=1764528000, end_time=1764528060)
+        await client.search_replies("500", end_time=1764528060)
         await client.close()
 
     asyncio.run(run())
-    assert seen[0]["query"] == "conversation_id:500 is:reply (from:101 OR from:BobX)"
+    # The whole thread (every reply), in the given window.
+    assert seen[0]["query"] == "conversation_id:500 is:reply"
     assert seen[0]["start_time"] == "2025-11-30T18:40:00Z" and seen[0]["end_time"] == "2025-11-30T18:41:00Z"
     assert "start_time" not in seen[1] and "since_id" not in seen[1]
 

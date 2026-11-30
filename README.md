@@ -85,10 +85,9 @@ The copy is made with SQLite's own backup feature, so it's complete and consiste
 
 ## X API cost
 
-X bills per post returned ($0.005 per post read at the time of writing), not per check. The bot only asks
-X for replies from your registered members who haven't been counted yet, so spam and outsiders' replies
-are never fetched. A raid costs about $0.005 per reply from your registered members, usually one per member
-who comments, no matter how many replies the post gets overall. A `/register`
+X bills per post returned ($0.005 per post read at the time of writing), not per check. During a raid the
+bot fetches every reply under the post, each one exactly once, so a raid costs about $0.005 times the number
+of replies the post gets (spam included), for example about $1 for 200 replies. A `/register`
 costs one profile read ($0.01). An X feed costs $0.005 per new post. Check the X Developer Console
 after the first real raid to confirm.
 

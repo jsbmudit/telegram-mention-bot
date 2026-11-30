@@ -21,7 +21,7 @@ from .db import DEFAULT_TEMPLATE
 from .utils import (
     X_STATUS_RE, format_duration, handle_from_post_url, is_due, render_template, valid_template_name,
 )
-from .xapi import XApiError, XRateLimited, author_batches, oembed_author
+from .xapi import Reply, XApiError, XRateLimited, oembed_author
 
 log = logging.getLogger(__name__)
 
@@ -304,37 +304,27 @@ SEARCH_END_LAG = 30
 FINAL_SEARCH_END_LAG = 15
 
 
-async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str,
-                                 final: bool = False) -> int:
-    """Fetch replies from the group's registered members who aren't counted yet, and credit them.
+async def _fetch_and_credit(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str,
+                            final: bool = False) -> int:
+    """Fetch every new reply under the raid post, save them all, and credit registered members.
 
-    Only those members' replies are asked for (by X account ID, or registered name
-    if the ID isn't known), so X never returns or bills anyone else's.
+    Each check covers one time window: from where the last check ended
+    (searched_until) up to 30 seconds ago, so every reply is fetched (and billed)
+    exactly once and nothing falls between checks. The first check has no start,
+    so it gets the whole thread. The window only moves on after the fetch worked.
 
-    Every batch searches the same time window, so nothing slips between batches:
-    - members already searched for this raid: from where the last check ended
-      (searched_until) up to now, so nothing is fetched or billed twice;
-    - members new to this raid (just registered, or after a restart): the whole
-      thread up to now, once, so a reply from before they registered still counts.
-    Each batch is credited as soon as it arrives, so one failed search doesn't
-    lose the others. The window only moves forward once every batch succeeded.
+    Members are credited from every reply saved for the raid, not just the new
+    ones, so someone who registers (or whose X account ID is found) mid-raid
+    still gets credit for an earlier comment, without fetching anything again.
     """
-    accounts = core.accounts_to_watch(db, raid)
-    watched_all = context.bot_data.setdefault("raid_watched", {})
-    watched = watched_all.setdefault(raid["id"], set())
     end = int(time.time()) - (FINAL_SEARCH_END_LAG if final else SEARCH_END_LAG)
     start = raid["searched_until"]
-    known = [a for a in accounts if a.lower() in watched and start is not None and start < end]
-    fresh = [a for a in accounts if a.lower() not in watched or start is None]
-    new = 0
-    for group, since in ((known, start), (fresh, None)):
-        for batch in author_batches(conv, group):
-            found, _ = await x.search_replies(conv, authors=batch, start_time=since, end_time=end)
-            new += core.record_replies(db, raid, found)  # credited right away
-            if since is None:
-                watched.update(a.lower() for a in batch)
-    if start is None or end > start:
+    if start is None or start < end:
+        found, _ = await x.search_replies(conv, start_time=start, end_time=end)
+        db.add_raid_replies(raid["id"], found)
         db.update_raid(raid["id"], searched_until=end)
+    saved = [Reply(r["tweet_id"], r["author_id"], None, r["created_at"]) for r in db.raid_replies(raid["id"])]
+    new = core.record_replies(db, raid, saved)
     db.update_raid(raid["id"], last_checked_at=time.time())
     return new
 
@@ -354,7 +344,7 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid, final: bool = Fals
             conv = raid["tweet_id"]
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
-    new = await _search_member_replies(context, x, db, raid, conv, final)
+    new = await _fetch_and_credit(context, x, db, raid, conv, final)
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
@@ -445,7 +435,6 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):
         return
-    context.bot_data.get("raid_watched", {}).pop(raid["id"], None)
     lock = db.lock_for_raid(raid["id"])
     if lock:
         from .h_lock import finish_lock

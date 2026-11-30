@@ -126,6 +126,17 @@ CREATE TABLE IF NOT EXISTS feeds (
     UNIQUE (chat_id, x_user_id)
 );
 
+-- Every reply fetched for a raid, from anyone. Members are credited from these, so
+-- someone who registers (or whose X account ID is found) mid-raid still gets credit
+-- for a comment made earlier, without fetching it from X again.
+CREATE TABLE IF NOT EXISTS raid_replies (
+    raid_id    INTEGER NOT NULL,
+    tweet_id   TEXT NOT NULL,
+    author_id  TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (raid_id, tweet_id)
+);
+
 -- Small bits of bot-wide state, such as when the last backup was sent.
 CREATE TABLE IF NOT EXISTS bot_state (
     key   TEXT PRIMARY KEY,
@@ -540,6 +551,17 @@ class Database:
             """,
             (raid_id,),
         )
+
+    def add_raid_replies(self, raid_id: int, replies) -> None:
+        """Remember fetched replies (anything already saved is skipped)."""
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO raid_replies(raid_id, tweet_id, author_id, created_at) VALUES(?, ?, ?, ?)",
+            [(raid_id, r.tweet_id, r.author_id, r.created_at) for r in replies],
+        )
+        self.conn.commit()
+
+    def raid_replies(self, raid_id: int) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM raid_replies WHERE raid_id = ? ORDER BY created_at", (raid_id,))
 
     def engagement_count(self, raid_id: int) -> int:
         return self._one("SELECT COUNT(*) AS n FROM engagements WHERE raid_id = ?", (raid_id,))["n"]
