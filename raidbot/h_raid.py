@@ -294,9 +294,13 @@ async def resolve_x_ids(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> Non
 # X's search only shows a post about 30 seconds after it's made, so each check
 # looks up to this far back from now. Anything newer is picked up next time.
 SEARCH_END_LAG = 30
+# The final check when a raid ends goes as close to "now" as X allows (end_time must be
+# at least 10 seconds in the past), so last-second comments still count.
+FINAL_SEARCH_END_LAG = 10
 
 
-async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str) -> int:
+async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str,
+                                 final: bool = False) -> int:
     """Fetch replies from the group's registered members who aren't counted yet, and credit them.
 
     Only those members' replies are asked for (by X account ID, or registered name
@@ -313,7 +317,7 @@ async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid
     accounts = core.accounts_to_watch(db, raid)
     watched_all = context.bot_data.setdefault("raid_watched", {})
     watched = watched_all.setdefault(raid["id"], set())
-    end = int(time.time()) - SEARCH_END_LAG
+    end = int(time.time()) - (FINAL_SEARCH_END_LAG if final else SEARCH_END_LAG)
     start = raid["searched_until"]
     known = [a for a in accounts if a.lower() in watched and start is not None and start < end]
     fresh = [a for a in accounts if a.lower() not in watched or start is None]
@@ -330,7 +334,7 @@ async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid
     return new
 
 
-async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
+async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid, final: bool = False) -> None:
     """Fetch new replies for one raid and credit registered members."""
     x = get_x(context)
     if not x:
@@ -345,7 +349,7 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
             conv = raid["tweet_id"]
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
-    new = await _search_member_replies(context, x, db, raid, conv)
+    new = await _search_member_replies(context, x, db, raid, conv, final)
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
@@ -390,7 +394,7 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
         return
     if get_x(context):
         try:
-            await poll_raid(context, raid)  # one last check
+            await poll_raid(context, raid, final=True)  # one last check, right up to the end
         except XApiError as e:
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):

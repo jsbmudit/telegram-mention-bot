@@ -95,6 +95,8 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   (X only shows posts in search about 30 seconds after they're made). The next check starts exactly there,
   so nothing is missed between searches and nothing is fetched or billed twice. Each search's replies are
   credited straight away, and the window only moves forward once every search in the check worked.
+- The final check when a raid ends searches up to 10 seconds ago (the closest X allows), so comments made in
+  the last moments of a raid still count.
 - A member new to the raid (just registered, or after the bot restarted) gets one search of the whole thread,
   so a reply they made before registering still counts.
 - X bills per post returned, not per search, so the extra searches don't add cost.

@@ -141,6 +141,7 @@ class FakeX:
         replies are timestamped "now", which real X would only show 30 seconds later.)"""
         self.searches = getattr(self, "searches", []) + [list(authors) if authors is not None else None]
         self.search_start = getattr(self, "search_start", []) + [start_time]
+        self.search_end = getattr(self, "search_end", []) + [end_time]
         if authors is None:
             return list(self.replies), None
         wanted = {str(a).lower() for a in authors}
@@ -1043,9 +1044,19 @@ async def _member_reply_search_window_and_failures(tmp_path):
     await tracking_job(h.ctx)
     assert db.engagement_count(raid["id"]) == 2  # Bob found on the retry
 
-    # When the raid ends, its search memory is cleared.
+    # Regular checks search up to 30 seconds ago (X shows posts in search after about that long).
+    assert abs(db.get_raid(raid["id"])["searched_until"] - (time.time() - 30)) < 5
+    # The final check when the raid ends goes right up to 10 seconds ago (X's minimum),
+    # so a comment made in the last half minute still counts.
+    db.conn.execute("DELETE FROM engagements WHERE user_id = 12")
+    db.conn.commit()
+    h.app.bot_data["raid_watched"][raid["id"]].discard("222")
+    x.search_end = []
     tg = h.tg
     tg.clear()
     await h.send(ADMIN, "/endraid")
+    assert x.search_end and abs(x.search_end[-1] - (time.time() - 10)) < 5
+    assert db.engagement_count(raid["id"]) == 2
+    # When the raid ends, its search memory is cleared.
     assert raid["id"] not in h.app.bot_data["raid_watched"]
     await h.app.shutdown()
