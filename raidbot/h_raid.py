@@ -424,9 +424,11 @@ async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float)
     if db.get_raid(raid["id"])["status"] != "active":
         await safe_delete(context, raid["chat_id"], sent.message_id)  # the raid ended while sending
         return
+    # Save the new update first, then remove the old one, so a raid ending in between
+    # always finds (and deletes) the newest update.
+    db.update_raid(raid["id"], update_message_id=sent.message_id)
     if raid["update_message_id"]:
         await safe_delete(context, raid["chat_id"], raid["update_message_id"])
-    db.update_raid(raid["id"], update_message_id=sent.message_id)
 
 
 # ---------------------------------------------------------------- ending
