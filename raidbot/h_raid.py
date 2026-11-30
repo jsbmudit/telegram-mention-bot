@@ -342,6 +342,9 @@ async def tracking_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         if lock and db.engagement_count(raid["id"]) >= lock["target"]:
             from .h_lock import finish_lock
             await finish_lock(context, lock, "target reached")
+        elif lock:
+            from .h_lock import refresh_lock_notice
+            await refresh_lock_notice(context, lock)
 
 
 # ---------------------------------------------------------------- ending

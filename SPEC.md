@@ -94,6 +94,9 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 - `/raidlock 15 60m` (admin): locks the chat for non-admins until 15 registered members have commented on the latest live raid, or until 60 minutes pass, whichever comes first.
 - `/raidunlock` (admin): ends the lock early.
+- The lock notice updates itself while the chat is locked: how many registered members have commented so far
+  ("3 of 10" with a progress bar) and the time left. It edits the same message, only when something changed,
+  and costs no extra X reads.
 - Only works while a raid is live.
 - The group's permissions are saved before locking and restored exactly afterwards.
 

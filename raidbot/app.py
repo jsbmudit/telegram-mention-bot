@@ -15,7 +15,7 @@ from .config import Config
 from .db import Database
 from .h_backup import backup_cmd, backup_job
 from .h_feed import feed_job, feedoff_cmd, feedon_cmd, feeds_cmd
-from .h_lock import finish_lock, lock_cmd, unlock_cmd
+from .h_lock import finish_lock, lock_cmd, refresh_lock_notice, unlock_cmd
 from .h_members import (
     addusers_cmd, members_cmd, on_chat_member, on_left_member, on_my_chat_member, on_new_members,
     removeuser_cmd, track_message, welcome_cmd,
@@ -99,6 +99,8 @@ async def housekeeping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     for lock in db.active_locks():
         if lock["ends_at"] <= now:
             await finish_lock(context, lock, "time ran out")
+        else:
+            await refresh_lock_notice(context, lock)  # keeps the time left current
     db.prune_links(now - 7 * 24 * 3600)
 
 

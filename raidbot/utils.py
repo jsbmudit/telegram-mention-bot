@@ -1,6 +1,7 @@
 """Small pure helpers: parsing, validation and formatting. No Telegram calls here."""
 
 import html
+import math
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -153,6 +154,22 @@ def validate_xion_address(raw: str) -> str | None:
 _DURATION_RE = re.compile(
     r"(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?", re.IGNORECASE
 )
+
+
+def minutes_left(seconds: float) -> str:
+    """Time left, rounded up to whole minutes: '26 min', '1h 5m', 'under a minute'."""
+    if seconds < 60:
+        return "under a minute"
+    mins = math.ceil(seconds / 60)
+    if mins < 60:
+        return f"{mins} min"
+    hours, mins = divmod(mins, 60)
+    return f"{hours}h {mins}m" if mins else f"{hours}h"
+
+
+def progress_bar(have: int, target: int, width: int = 10) -> str:
+    filled = min(width, (have * width) // target) if target > 0 else width
+    return "🟩" * filled + "⬜" * (width - filled)
 
 
 def parse_duration(raw: str) -> int | None:

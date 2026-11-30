@@ -854,3 +854,54 @@ async def _raidall_as_reply_and_without_templates(tmp_path):
     assert any(t == f"FUN {link3}" for t in group_texts())
 
     await h.app.shutdown()
+
+
+def test_lock_notice_updates_live(tmp_path):
+    asyncio.run(_lock_notice_updates_live(tmp_path))
+
+
+async def _lock_notice_updates_live(tmp_path):
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+
+    tg.clear()
+    await h.send(ADMIN, "/raidlock 3 30m")
+    notice = next(p for p in tg.of("sendMessage") if "Chat locked" in p["text"])
+    assert "Commented so far: <b>0 of 3</b>" in notice["text"] and "30 min" in notice["text"]
+    assert "⬜" * 10 in notice["text"]
+    notice_id = db.active_lock(chat_id)["message_id"]
+
+    # A registered member comments: the same message is edited with the new count.
+    h.x.replies = [Reply("9201", "111", None, raid["started_at"] + 30)]
+    db.update_raid(raid["id"], last_checked_at=0)
+    tg.clear()
+    await tracking_job(h.ctx)
+    edits = tg.of("editMessageText")
+    assert len(edits) == 1 and int(edits[0]["message_id"]) == notice_id
+    assert "Commented so far: <b>1 of 3</b>" in edits[0]["text"] and "🟩🟩🟩⬜" in edits[0]["text"]
+    assert not any("Chat locked" in p.get("text", "") for p in tg.of("sendMessage"))  # no new message
+
+    # Nothing changed: no edit, so Telegram isn't called for nothing.
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert tg.of("editMessageText") == []
+
+    # As time passes, the time left is kept current.
+    db.conn.execute("UPDATE locks SET ends_at = ? WHERE active = 1", (time.time() + 90,))
+    db.conn.commit()
+    await housekeeping_job(h.ctx)
+    edits = tg.of("editMessageText")
+    assert len(edits) == 1 and "2 min" in edits[0]["text"] and "1 of 3" in edits[0]["text"]
+
+    # When the lock ends, the notice is removed as before.
+    tg.clear()
+    await h.send(ADMIN, "/raidunlock")
+    assert notice_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    await h.app.shutdown()
