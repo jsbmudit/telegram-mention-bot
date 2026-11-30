@@ -21,7 +21,7 @@ from .db import DEFAULT_TEMPLATE
 from .utils import (
     X_STATUS_RE, format_duration, handle_from_post_url, is_due, render_template, valid_template_name,
 )
-from .xapi import XApiError, XRateLimited, oembed_author
+from .xapi import XApiError, XRateLimited, author_batches, oembed_author
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +291,45 @@ async def resolve_x_ids(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> Non
                 log.warning("Two members registered the same X account; skipping the second.")
 
 
+# X's search only shows a post about 30 seconds after it's made, so each check
+# looks up to this far back from now. Anything newer is picked up next time.
+SEARCH_END_LAG = 30
+
+
+async def _search_member_replies(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str) -> int:
+    """Fetch replies from the group's registered members who aren't counted yet, and credit them.
+
+    Only those members' replies are asked for (by X account ID, or registered name
+    if the ID isn't known), so X never returns or bills anyone else's.
+
+    Every batch searches the same time window, so nothing slips between batches:
+    - members already searched for this raid: from where the last check ended
+      (searched_until) up to now, so nothing is fetched or billed twice;
+    - members new to this raid (just registered, or after a restart): the whole
+      thread up to now, once, so a reply from before they registered still counts.
+    Each batch is credited as soon as it arrives, so one failed search doesn't
+    lose the others. The window only moves forward once every batch succeeded.
+    """
+    accounts = core.accounts_to_watch(db, raid)
+    watched_all = context.bot_data.setdefault("raid_watched", {})
+    watched = watched_all.setdefault(raid["id"], set())
+    end = int(time.time()) - SEARCH_END_LAG
+    start = raid["searched_until"]
+    known = [a for a in accounts if a.lower() in watched and start is not None and start < end]
+    fresh = [a for a in accounts if a.lower() not in watched or start is None]
+    new = 0
+    for group, since in ((known, start), (fresh, None)):
+        for batch in author_batches(conv, group):
+            found, _ = await x.search_replies(conv, authors=batch, start_time=since, end_time=end)
+            new += core.record_replies(db, raid, found)  # credited right away
+            if since is None:
+                watched.update(a.lower() for a in batch)
+    if start is None or end > start:
+        db.update_raid(raid["id"], searched_until=end)
+    db.update_raid(raid["id"], last_checked_at=time.time())
+    return new
+
+
 async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
     """Fetch new replies for one raid and credit registered members."""
     x = get_x(context)
@@ -306,28 +345,7 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
             conv = raid["tweet_id"]
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
-    # Only registered members who haven't been counted yet are searched for, so X
-    # never returns (or bills for) anyone else's replies.
-    # Members already searched for: only replies newer than last time (since_id),
-    # so nothing is fetched or billed twice. Members new to this raid (just registered,
-    # or after a restart): the whole thread once, so earlier replies still count.
-    handles = core.handles_to_watch(db, raid)
-    watched = context.bot_data.setdefault("raid_watched", {}).setdefault(raid["id"], set())
-    known = [h for h in handles if h.lower() in watched]
-    fresh = [h for h in handles if h.lower() not in watched]
-    replies, newest_ids = [], [raid["since_id"]]
-    for group, since in ((known, raid["since_id"]), (fresh, None)):
-        if group:
-            found, newest = await x.search_replies(conv, since_id=since, authors=group)
-            replies += found
-            newest_ids.append(newest)
-    new = core.record_replies(db, raid, replies)
-    watched.update(h.lower() for h in fresh)
-    fields = {"last_checked_at": time.time()}
-    newest_ids = [int(n) for n in newest_ids if n]
-    if newest_ids:
-        fields["since_id"] = str(max(newest_ids))
-    db.update_raid(raid["id"], **fields)
+    new = await _search_member_replies(context, x, db, raid, conv)
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
@@ -377,6 +395,7 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):
         return
+    context.bot_data.get("raid_watched", {}).pop(raid["id"], None)
     lock = db.lock_for_raid(raid["id"])
     if lock:
         from .h_lock import finish_lock

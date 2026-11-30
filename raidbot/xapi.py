@@ -6,7 +6,7 @@ Error messages carry the endpoint and status code, nothing else.
 
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -84,22 +84,29 @@ class Post:
 SEARCH_QUERY_LIMIT = 512  # X's longest recent-search query on self-serve plans
 
 
-def author_queries(conversation_id: str, handles: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[str]:
-    """Search queries for replies in a thread from these accounts only, each within X's length limit.
+def _author_query(conversation_id: str, accounts: list[str]) -> str:
+    """'conversation_id:123 is:reply (from:alice OR from:42)'. from: takes an X name or account ID."""
+    return f"conversation_id:{conversation_id} is:reply (" + " OR ".join(f"from:{a}" for a in accounts) + ")"
 
-    Example: 'conversation_id:123 is:reply (from:alice OR from:bob)'.
-    """
-    head, tail = f"conversation_id:{conversation_id} is:reply (", ")"
-    queries, batch = [], []
-    for handle in handles:
-        candidate = batch + [f"from:{handle}"]
-        if batch and len(head + " OR ".join(candidate) + tail) > limit:
-            queries.append(head + " OR ".join(batch) + tail)
-            candidate = [f"from:{handle}"]
-        batch = candidate
-    if batch:
-        queries.append(head + " OR ".join(batch) + tail)
-    return queries
+
+def author_batches(conversation_id: str, accounts: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[list[str]]:
+    """Split accounts into groups whose search query fits within X's length limit."""
+    batches: list[list[str]] = []
+    for account in accounts:
+        if batches and len(_author_query(conversation_id, batches[-1] + [account])) <= limit:
+            batches[-1].append(account)
+        else:
+            batches.append([account])
+    return batches
+
+
+def author_queries(conversation_id: str, accounts: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[str]:
+    return [_author_query(conversation_id, b) for b in author_batches(conversation_id, accounts, limit)]
+
+
+def x_time(ts: float) -> str:
+    """Seconds since 1970 as the time format X's search wants."""
+    return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class XClient:
@@ -219,26 +226,30 @@ class XClient:
 
     async def search_replies(self, conversation_id: str, since_id: str | None = None,
                              max_pages: int = 10, authors: list[str] | None = None,
+                             start_time: float | None = None, end_time: float | None = None,
                              ) -> tuple[list[Reply], str | None]:
         """Replies in the post's thread. Returns (replies, newest_id).
 
-        With authors, only replies from those X accounts are fetched, so X only
-        bills for those posts and spam is never read. Without, every reply newer
-        than since_id is fetched. Uses recent search, which covers 7 days,
-        plenty for a 12 hour raid.
+        With authors (X names or account IDs), only replies from those accounts
+        are fetched, so X only bills for those posts and spam is never read.
+        start_time (included) and end_time (excluded) limit it to a time window.
+        Uses recent search, which covers 7 days, plenty for a 12 hour raid.
         """
         if authors is None:
-            return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages)
+            return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages,
+                                      start_time, end_time)
         replies: list[Reply] = []
         newest_id = None
         for query in author_queries(conversation_id, authors):
-            found, newest = await self._search(query, since_id, max_pages)
+            found, newest = await self._search(query, since_id, max_pages, start_time, end_time)
             replies += found
             if newest and (newest_id is None or int(newest) > int(newest_id)):
                 newest_id = newest
         return replies, newest_id
 
-    async def _search(self, query: str, since_id: str | None, max_pages: int) -> tuple[list[Reply], str | None]:
+    async def _search(self, query: str, since_id: str | None, max_pages: int,
+                      start_time: float | None = None, end_time: float | None = None,
+                      ) -> tuple[list[Reply], str | None]:
         # No author profiles are requested: X may bill each profile as a user
         # read. Replies are matched to members by X account ID instead.
         params = {
@@ -248,6 +259,10 @@ class XClient:
         }
         if since_id:
             params["since_id"] = since_id
+        if start_time is not None:
+            params["start_time"] = x_time(start_time)
+        if end_time is not None:
+            params["end_time"] = x_time(end_time)
         replies: list[Reply] = []
         newest_id = None
         for _ in range(max_pages):

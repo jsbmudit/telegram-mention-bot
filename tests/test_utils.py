@@ -220,3 +220,30 @@ def test_reply_search_for_members_only():
     assert all("from:" in p["query"] and "is:reply" in p["query"] and len(p["query"]) <= 512 for p in seen)
     assert all("expansions" not in p and "user.fields" not in p for p in seen)
     assert newest == str(100 + len(seen))  # the newest across all batches
+
+
+def test_search_window_is_sent_to_x():
+    import asyncio
+    import httpx
+    from raidbot.xapi import XClient, author_batches, x_time
+
+    assert x_time(1764528000) == "2025-11-30T18:40:00Z"
+    assert author_batches("1", ["a", "b"]) == [["a", "b"]] and author_batches("1", []) == []
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"meta": {"result_count": 0}})
+
+    async def run():
+        client = XClient("unused")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(base_url="https://api.x.com/2", transport=httpx.MockTransport(handler))
+        await client.search_replies("500", authors=["101", "BobX"], start_time=1764528000, end_time=1764528060)
+        await client.search_replies("500", authors=["101"], end_time=1764528060)
+        await client.close()
+
+    asyncio.run(run())
+    assert seen[0]["query"] == "conversation_id:500 is:reply (from:101 OR from:BobX)"
+    assert seen[0]["start_time"] == "2025-11-30T18:40:00Z" and seen[0]["end_time"] == "2025-11-30T18:41:00Z"
+    assert "start_time" not in seen[1] and "since_id" not in seen[1]

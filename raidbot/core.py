@@ -40,20 +40,24 @@ def build_tag_messages(db: Database, chat_id: int, batch_size: int = 5,
 _X_HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
 
 
-def handles_to_watch(db: Database, raid) -> list[str]:
-    """X handles of the group's registered members who haven't commented on this raid yet.
+def accounts_to_watch(db: Database, raid) -> list[str]:
+    """Who to ask X about: registered members of the group not yet counted for this raid.
 
-    Only their replies are fetched from X. Someone already counted is left out,
+    Each is their X account ID when known (it never changes, even if they rename),
+    otherwise the X name they registered. Someone already counted is left out,
     so each check gets cheaper as the raid goes on.
     """
     done = {e["user_id"] for e in db.engagements(raid["id"])}
-    handles = {}
+    found = {}
     for m in db.list_members(raid["chat_id"]):
-        h = m["x_handle"]
-        if m["registered"] and m["user_id"] is not None and m["user_id"] not in done \
-                and h and _X_HANDLE_RE.fullmatch(h):
-            handles.setdefault(h.lower(), h)
-    return sorted(handles.values(), key=str.lower)
+        if not m["registered"] or m["user_id"] is None or m["user_id"] in done:
+            continue
+        x_id, h = m["x_user_id"], m["x_handle"]
+        if x_id and str(x_id).isdigit():
+            found.setdefault(str(x_id), str(x_id))
+        elif h and _X_HANDLE_RE.fullmatch(h):
+            found.setdefault(h.lower(), h)
+    return sorted(found.values(), key=str.lower)
 
 
 def record_replies(db: Database, raid, replies: list[Reply]) -> int:

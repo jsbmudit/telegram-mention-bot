@@ -135,17 +135,21 @@ class FakeX:
         self.post_info_calls = getattr(self, "post_info_calls", 0) + 1
         return tweet_id, PostAuthor(name="Andyyy", username="andyyy")
 
-    async def search_replies(self, conversation_id, since_id=None, authors=None):
-        """Like X: with authors, only replies from those accounts newer than since_id come back."""
+    async def search_replies(self, conversation_id, since_id=None, authors=None, start_time=None, end_time=None):
+        """Like X: with authors (names or account IDs), only those accounts' replies come back,
+        and with start_time only replies made at or after it. (end_time is ignored here: test
+        replies are timestamped "now", which real X would only show 30 seconds later.)"""
         self.searches = getattr(self, "searches", []) + [list(authors) if authors is not None else None]
-        self.search_since = getattr(self, "search_since", []) + [since_id]
+        self.search_start = getattr(self, "search_start", []) + [start_time]
         if authors is None:
             return list(self.replies), None
-        wanted = {a.lower() for a in authors}
-        ids = {self.users[a][0] for a in wanted if a in self.users}
+        wanted = {str(a).lower() for a in authors}
+        ids = {a for a in wanted if a.isdigit()}            # from:<account ID>
+        names = wanted - ids                                 # from:<name>: whoever owns that name now
+        ids |= {self.users[n][0] for n in names if n in self.users}
         found = [r for r in self.replies
-                 if (r.author_id in ids or (r.author_username or "").lower() in wanted)
-                 and (since_id is None or int(r.tweet_id) > int(since_id))]
+                 if (r.author_id in ids or (r.author_username or "").lower() in names)
+                 and (start_time is None or r.created_at >= start_time)]
         self.returned = getattr(self, "returned", 0) + len(found)  # what X would bill for
         return found, (max((r.tweet_id for r in found), key=int) if found else None)
 
@@ -897,7 +901,7 @@ async def _lock_notice_updates_live(tmp_path):
     db.update_raid(raid["id"], last_checked_at=0)
     tg.clear()
     await tracking_job(h.ctx)
-    assert h.x.searches == [["AliceX"]]
+    assert h.x.searches == [["111"]]  # searched by X account ID
     edits = tg.of("editMessageText")
     assert len(edits) == 1 and int(edits[0]["message_id"]) == notice_id
     assert "Commented so far: <b>1 of 3</b>" in edits[0]["text"] and "🟩🟩🟩⬜" in edits[0]["text"]
@@ -911,7 +915,7 @@ async def _lock_notice_updates_live(tmp_path):
     # Alice is counted and nobody else is registered, so the next check doesn't ask X for anything.
     db.update_raid(raid["id"], last_checked_at=0)
     await tracking_job(h.ctx)
-    assert h.x.searches == [["AliceX"]]
+    assert h.x.searches == [["111"]]
 
     # As time passes, the time left is kept current.
     db.conn.execute("UPDATE locks SET ends_at = ? WHERE active = 1", (time.time() + 90,))
@@ -942,38 +946,106 @@ async def _member_reply_search_never_bills_twice(tmp_path):
     await h.register(ALICE, "alicex", wallet(1))
     await h.send(ADMIN, f"@raidall {POST}")
     raid = db.latest_raid(chat_id)
-    t0 = raid["started_at"]
+    old = time.time() - 3600  # replies made before the first check
 
-    async def check():
+    async def check(minute_passed=True):
+        if minute_passed and db.get_raid(raid["id"])["searched_until"]:
+            # Pretend a minute went by: the last searched window ended a minute ago.
+            db.update_raid(raid["id"], searched_until=db.get_raid(raid["id"])["searched_until"] - 60)
         db.update_raid(raid["id"], last_checked_at=0)
-        x.searches, x.search_since, x.returned = [], [], 0
+        x.searches, x.search_start, x.returned = [], [], 0
         await tracking_job(h.ctx)
 
-    # Someone else now uses the X name Alice registered (she renamed). Their reply comes back
-    # because it matches the name, but it can't be credited to Alice.
-    x.replies = [Reply("9300", "999", "AliceX", t0 + 5)]
+    # Alice renamed, and someone else (999) now owns her old name "AliceX" and replied.
+    # She's searched by account ID, so that stranger's reply isn't even fetched.
+    x.replies = [Reply("9300", "999", "AliceX", old)]
     await check()
-    assert x.searches == [["AliceX"]] and x.search_since == [None] and x.returned == 1
-    assert db.engagement_count(raid["id"]) == 0 and db.get_raid(raid["id"])["since_id"] == "9300"
-    # Next minute: only newer replies are asked for, so it isn't fetched (or billed) again.
+    assert x.searches == [["111"]] and x.search_start == [None] and x.returned == 0
+    first_end = db.get_raid(raid["id"])["searched_until"]
+    assert first_end and abs(first_end - (time.time() - 30)) < 5  # searched up to 30s ago
+    # Alice replies under her new name: still found, because the account ID didn't change.
+    x.replies.append(Reply("9310", "111", "AliceNew", time.time() - 45))
     await check()
-    assert x.search_since == ["9300"] and x.returned == 0
+    assert x.searches == [["111"]] and x.search_start == [first_end - 60] and x.returned == 1
+    assert db.engagement_count(raid["id"]) == 1
+    # Counted now, so she's not searched for again.
+    await check()
+    assert x.searches == []
 
-    # Bob commented before registering (his reply is older than the 9300 marker).
-    # Once he registers, the whole thread is searched for him once, and it counts.
-    x.replies.append(Reply("9100", "222", None, t0 + 3))
+    # Bob commented an hour ago, before registering. Once he registers, the whole thread
+    # is searched for him once (no start time), and it counts.
+    x.replies.append(Reply("9100", "222", None, old))
     await h.register(BOB, "bobx", wallet(2))
     await check()
-    assert sorted(zip(map(tuple, x.searches), x.search_since)) == [(("AliceX",), "9300"), (("BobX",), None)]
-    assert db.engagement_count(raid["id"]) == 1 and x.returned == 1
-    # Bob is counted now, so he's not searched for again.
-    await check()
-    assert x.searches == [["AliceX"]] and x.returned == 0
+    assert x.searches == [["222"]] and x.search_start == [None] and db.engagement_count(raid["id"]) == 2
 
-    # After a restart the bot doesn't remember who it searched for: one full search, then back to normal.
-    h.app.bot_data["raid_watched"].clear()
-    await check()
-    assert x.search_since == [None]
-    await check()
-    assert x.search_since == ["9300"] and x.returned == 0
+    await h.app.shutdown()
+
+
+def test_member_reply_search_window_and_failures(tmp_path):
+    asyncio.run(_member_reply_search_window_and_failures(tmp_path))
+
+
+async def _member_reply_search_window_and_failures(tmp_path):
+    from raidbot.xapi import XRateLimited
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.send(BOB, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.register(BOB, "bobx", wallet(2))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    old = time.time() - 3600
+
+    # Alice's reply is found and credited; Bob hasn't commented yet.
+    x.replies = [Reply("9001", "111", None, old)]
+    db.update_raid(raid["id"], last_checked_at=0)
+    await tracking_job(h.ctx)
+    assert db.engagement_count(raid["id"]) == 1
+    end1 = db.get_raid(raid["id"])["searched_until"]
+    # Checking again in the same moment: the window hasn't moved, so nothing is searched.
+    x.searches, x.returned = [], 0
+    db.update_raid(raid["id"], last_checked_at=0)
+    await tracking_job(h.ctx)
+    assert x.searches == [] and db.get_raid(raid["id"])["searched_until"] == end1
+
+    # One batch fails partway: replies from batches that worked are still credited,
+    # and the window doesn't move, so the failed part is tried again next time.
+    real_search = x.search_replies
+    calls = []
+
+    async def flaky(conv, since_id=None, authors=None, start_time=None, end_time=None):
+        calls.append(list(authors))
+        if len(calls) == 2:
+            raise XRateLimited(time.time() + 60)
+        return await real_search(conv, since_id, authors, start_time, end_time)
+
+    import raidbot.h_raid as h_raid
+    x.search_replies = flaky
+    orig_batches = h_raid.author_batches
+    h_raid.author_batches = lambda conv, accounts: [[a] for a in accounts]  # one account per batch
+    h.app.bot_data["raid_watched"].clear()  # e.g. after a restart: everyone searched in full
+    x.replies.append(Reply("9002", "222", None, old))
+    db.conn.execute("DELETE FROM engagements")
+    db.conn.commit()
+    db.update_raid(raid["id"], last_checked_at=0, searched_until=end1 - 60)
+    await tracking_job(h.ctx)
+    assert calls == [["111"], ["222"]] and db.engagement_count(raid["id"]) == 1  # Alice kept
+    assert db.get_raid(raid["id"])["searched_until"] == end1 - 60  # window not moved
+    h_raid.author_batches = orig_batches
+    x.search_replies = real_search
+    h.app.bot_data["x_paused_until"] = 0
+    db.update_raid(raid["id"], last_checked_at=0)
+    await tracking_job(h.ctx)
+    assert db.engagement_count(raid["id"]) == 2  # Bob found on the retry
+
+    # When the raid ends, its search memory is cleared.
+    tg = h.tg
+    tg.clear()
+    await h.send(ADMIN, "/endraid")
+    assert raid["id"] not in h.app.bot_data["raid_watched"]
     await h.app.shutdown()

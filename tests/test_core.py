@@ -178,12 +178,13 @@ def test_feeds_get_pin_column_on_old_databases(tmp_path):
 
 def test_only_uncounted_registered_members_are_watched(tmp_path):
     db = setup_db(tmp_path)
-    for i, handle in ((1, "AliceX"), (2, "BobX"), (3, "bad handle!")):
+    for i, handle, x_id in ((1, "AliceX", "101"), (2, "BobX", "102"), (3, "bad handle!", None), (5, "EveX", None)):
         db.upsert_user_profile(i, f"u{i}", f"U{i}")
         db.upsert_member(CHAT, i, f"u{i}", f"U{i}")
-        db.register_user(i, f"u{i}", f"U{i}", handle, str(100 + i), wallet(i))
+        db.register_user(i, f"u{i}", f"U{i}", handle, x_id, wallet(i))
     db.upsert_member(CHAT, 4, "carol", "Carol")  # in the group but not registered
     raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
-    assert core.handles_to_watch(db, raid) == ["AliceX", "BobX"]
+    # Account IDs when known (they survive renames), the registered name otherwise; bad names skipped.
+    assert core.accounts_to_watch(db, raid) == ["101", "102", "EveX"]
     db.add_engagement(raid["id"], 1, "a1", "https://x.com/AliceX/status/a1", raid["started_at"] + 5)
-    assert core.handles_to_watch(db, raid) == ["BobX"]  # Alice is counted, so she's no longer searched
+    assert core.accounts_to_watch(db, raid) == ["102", "EveX"]  # Alice is counted, so she's no longer searched
