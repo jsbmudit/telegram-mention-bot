@@ -163,3 +163,14 @@ def test_owner_and_backup_settings(monkeypatch):
     monkeypatch.setenv("BACKUP_INTERVAL_HOURS", "0")
     cfg = load_config()
     assert cfg.owner_id is None and cfg.backup_interval == 3600  # at most once an hour
+
+
+def test_minutes_left_and_progress_bar():
+    from raidbot.utils import minutes_left, progress_bar
+    assert minutes_left(30) == "under a minute"
+    assert minutes_left(61) == "2 min" and minutes_left(1800) == "30 min"
+    assert minutes_left(3600) == "1h" and minutes_left(3900) == "1h 5m"
+    assert progress_bar(0, 10) == "⬜" * 10
+    assert progress_bar(3, 10) == "🟩" * 3 + "⬜" * 7
+    assert progress_bar(1, 3) == "🟩" * 3 + "⬜" * 7
+    assert progress_bar(15, 10) == "🟩" * 10  # never more than full

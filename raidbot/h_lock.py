@@ -2,15 +2,16 @@
 
 import json
 import logging
+import time
 
 from telegram import ChatPermissions, Update
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from . import core
 from .common import get_db, get_x, is_admin, is_group, safe_delete, tell_admin
-from .utils import format_duration, parse_duration
+from .utils import minutes_left, parse_duration, progress_bar
 
 log = logging.getLogger(__name__)
 
@@ -63,21 +64,59 @@ async def lock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     lock = db.create_lock(msg.chat_id, raid["id"], target, duration, prev)
-    text = (
-        f"<b>Chat locked</b> for raid #{raid['raid_no']}.\n"
-        f"It opens when {target} registered members have commented ({have} so far), "
-        f"or in {format_duration(duration)}, whichever comes first.\n\n"
-        f"Go comment: {raid['url']}"
-    )
-    if not get_x(context):
-        text += "\n\nComment tracking is off (no X API key), so it will only open on the timer or with /raidunlock."
+    text = lock_notice_text(raid, target, have, lock["ends_at"] - time.time(), bool(get_x(context)))
     try:
         notice = await context.bot.send_message(
             msg.chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True
         )
         db.set_lock_message(lock["id"], notice.message_id)  # removed again when the chat unlocks
+        _shown(context)[lock["id"]] = text
     except TelegramError as e:
         log.warning("Couldn't post lock notice in chat %s: %s", msg.chat_id, e)
+
+
+def lock_notice_text(raid, target: int, have: int, seconds_left: float, tracking_on: bool) -> str:
+    text = (
+        f"🔒 <b>Chat locked</b> for raid #{raid['raid_no']}\n"
+        f"It opens when {target} registered members have commented, or in "
+        f"{minutes_left(seconds_left)}, whichever comes first.\n\n"
+        f"Commented so far: <b>{min(have, target)} of {target}</b>\n"
+        f"{progress_bar(have, target)}\n\n"
+        f"Go comment: {raid['url']}"
+    )
+    if not tracking_on:
+        text += "\n\nComment tracking is off (no X API key), so it will only open on the timer or with /raidunlock."
+    return text
+
+
+def _shown(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    """What each lock notice currently says, so it's only edited when something changed."""
+    return context.bot_data.setdefault("lock_notice_text", {})
+
+
+async def refresh_lock_notice(context: ContextTypes.DEFAULT_TYPE, lock) -> None:
+    """Keep the lock notice's comment count and time left up to date. Edits it in place, only on change."""
+    if not lock["message_id"]:
+        return
+    db = get_db(context)
+    raid = db.get_raid(lock["raid_id"])
+    if not raid:
+        return
+    text = lock_notice_text(raid, lock["target"], db.engagement_count(raid["id"]),
+                            lock["ends_at"] - time.time(), bool(get_x(context)))
+    shown = _shown(context)
+    if shown.get(lock["id"]) == text:
+        return
+    try:
+        await context.bot.edit_message_text(text, chat_id=lock["chat_id"], message_id=lock["message_id"],
+                                            parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            log.info("Couldn't update the lock notice in chat %s: %s", lock["chat_id"], e)
+    except TelegramError as e:
+        log.info("Couldn't update the lock notice in chat %s: %s", lock["chat_id"], e)
+        return
+    shown[lock["id"]] = text
 
 
 async def unlock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -108,6 +147,7 @@ async def finish_lock(context: ContextTypes.DEFAULT_TYPE, lock, reason: str, pos
         return  # keep the lock active so the next check retries
     if not db.finish_lock(lock["id"], reason):
         return
+    _shown(context).pop(lock["id"], None)
     if lock["message_id"]:
         await safe_delete(context, chat_id, lock["message_id"])
     raid = db.get_raid(lock["raid_id"])

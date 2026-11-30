@@ -81,7 +81,9 @@ FOR ADMINS: TAGGING AND RAIDS
     commented on the latest raid, or until 60 minutes pass, whichever comes first.
     Pick any numbers, for example /raidlock 10 30m, /raidlock 20 2h, /raidlock 30 90m.
     Only works while a raid is running. The bot checks for comments every
-    minute. The group's normal permissions come back exactly as they were.
+    minute, and the "Chat locked" message updates itself with how many have
+    commented so far (for example "4 of 10", with a progress bar) and how much
+    time is left. It edits that same message, so the chat doesn't fill up. The group's normal permissions come back exactly as they were.
 
 /raidunlock
     Unlocks the chat early.
