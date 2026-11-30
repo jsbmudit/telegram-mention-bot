@@ -184,7 +184,8 @@ def test_only_uncounted_registered_members_are_watched(tmp_path):
         db.register_user(i, f"u{i}", f"U{i}", handle, x_id, wallet(i))
     db.upsert_member(CHAT, 4, "carol", "Carol")  # in the group but not registered
     raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
-    # Account IDs when known (they survive renames), the registered name otherwise; bad names skipped.
-    assert core.accounts_to_watch(db, raid) == ["101", "102", "EveX"]
+    # Searched by X account ID (survives renames). Members whose ID isn't known yet (3 and Eve)
+    # are skipped: X's results carry no names, so their replies couldn't be matched, only billed.
+    assert core.accounts_to_watch(db, raid) == ["101", "102"]
     db.add_engagement(raid["id"], 1, "a1", "https://x.com/AliceX/status/a1", raid["started_at"] + 5)
-    assert core.accounts_to_watch(db, raid) == ["102", "EveX"]  # Alice is counted, so she's no longer searched
+    assert core.accounts_to_watch(db, raid) == ["102"]  # Alice is counted, so she's no longer searched

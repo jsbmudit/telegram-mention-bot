@@ -4,6 +4,7 @@ Nothing here touches the network or a real group.
 """
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import os
@@ -148,7 +149,8 @@ class FakeX:
         ids = {a for a in wanted if a.isdigit()}            # from:<account ID>
         names = wanted - ids                                 # from:<name>: whoever owns that name now
         ids |= {self.users[n][0] for n in names if n in self.users}
-        found = [r for r in self.replies
+        found = [dataclasses.replace(r, author_username=None)  # real X's results carry no names
+                 for r in self.replies
                  if (r.author_id in ids or (r.author_username or "").lower() in names)
                  and (start_time is None or r.created_at >= start_time)]
         self.returned = getattr(self, "returned", 0) + len(found)  # what X would bill for
@@ -1033,16 +1035,18 @@ async def _member_reply_search_window_and_failures(tmp_path):
     x.search_replies = flaky
     orig_batches = h_raid.author_batches
     h_raid.author_batches = lambda conv, accounts: [[a] for a in accounts]  # one account per batch
-    h.app.bot_data["raid_watched"].clear()  # e.g. after a restart: everyone searched in full
-    x.replies.append(Reply("9002", "222", None, old))
-    db.conn.execute("DELETE FROM engagements")
-    db.conn.commit()
-    db.update_raid(raid["id"], last_checked_at=0, searched_until=end1 - 60)
-    await tracking_job(h.ctx)
-    assert calls == [["111"], ["222"]] and db.engagement_count(raid["id"]) == 1  # Alice kept
-    assert db.get_raid(raid["id"])["searched_until"] == end1 - 60  # window not moved
-    h_raid.author_batches = orig_batches
-    x.search_replies = real_search
+    try:
+        h.app.bot_data["raid_watched"].clear()  # e.g. after a restart: everyone searched in full
+        x.replies.append(Reply("9002", "222", None, old))
+        db.conn.execute("DELETE FROM engagements")
+        db.conn.commit()
+        db.update_raid(raid["id"], last_checked_at=0, searched_until=end1 - 60)
+        await tracking_job(h.ctx)
+        assert calls == [["111"], ["222"]] and db.engagement_count(raid["id"]) == 1  # Alice kept
+        assert db.get_raid(raid["id"])["searched_until"] == end1 - 60  # window not moved
+    finally:
+        h_raid.author_batches = orig_batches
+        x.search_replies = real_search
     h.app.bot_data["x_paused_until"] = 0
     db.update_raid(raid["id"], last_checked_at=0)
     await tracking_job(h.ctx)
@@ -1059,7 +1063,7 @@ async def _member_reply_search_window_and_failures(tmp_path):
     tg = h.tg
     tg.clear()
     await h.send(ADMIN, "/endraid")
-    assert x.search_end and abs(x.search_end[-1] - (time.time() - 10)) < 5
+    assert x.search_end and abs(x.search_end[-1] - (time.time() - 15)) < 5
     assert db.engagement_count(raid["id"]) == 2
     # When the raid ends, its search memory is cleared.
     assert raid["id"] not in h.app.bot_data["raid_watched"]
@@ -1185,3 +1189,79 @@ async def _raid_updates_catch_up_once_and_can_be_off(tmp_path):
     await housekeeping_job(h.ctx)
     assert not any(p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>") for p in tg.of("sendMessage"))
     await h.app.shutdown()
+
+
+def test_raid_update_edge_cases(tmp_path):
+    asyncio.run(_raid_update_edge_cases(tmp_path))
+
+
+async def _raid_update_edge_cases(tmp_path):
+    from raidbot.h_raid import post_raid_update
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice")
+
+    def age(raid_id, hours):
+        started = time.time() - hours * 3600
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (started, started + 12 * 3600, raid_id))
+        db.conn.commit()
+
+    def updates():
+        return [p for p in tg.of("sendMessage") if p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>")]
+
+    # A raid on a member's own message: updates are NOT replies to it (that would notify them each time).
+    link = "https://x.com/Burnt/status/1861234567890444444"
+    await h.send(ALICE, f"look {link}")
+    alices = {"message_id": h.last_id, "date": int(time.time()), "chat": CHAT, "from": ALICE, "text": f"look {link}"}
+    await h.send(ADMIN, "@raidall", reply_to=alices)
+    raid = db.latest_raid(chat_id)
+    assert raid["bot_message"] == 0
+    age(raid["id"], 4.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert len(updates()) == 1 and "reply_parameters" not in updates()[0]
+
+    # An update for a raid that has just ended is not posted.
+    stale = db.get_raid(raid["id"])
+    db.update_raid(raid["id"], updates_sent=0)
+    db.finish_raid(raid["id"], "test")
+    tg.clear()
+    await post_raid_update(h.ctx, stale, stale["started_at"] + 8.01 * 3600)
+    assert updates() == []
+
+    # If the final summary can't be posted, the "still ongoing" messages still come down.
+    db.set_group(chat_id, "last_tag_at", 0)
+    await h.send(ADMIN, "@raidall https://x.com/Burnt/status/1861234567890555000")
+    raid2 = db.latest_raid(chat_id)
+    assert raid2["bot_message"] == 1
+    age(raid2["id"], 4.01)
+    await housekeeping_job(h.ctx)
+    update_id = db.get_raid(raid2["id"])["update_message_id"]
+    assert update_id
+    tg.blocked.add(chat_id)  # sending to the group fails
+    tg.clear()
+    try:
+        await h.send(ADMIN, "/endraid")
+    finally:
+        tg.blocked.discard(chat_id)
+    assert db.get_raid(raid2["id"])["status"] == "ended"
+    assert update_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    await h.app.shutdown()
+
+
+def test_unlock_wording_edge_cases(tmp_path):
+    from raidbot import core
+    from raidbot.db import Database
+    db = Database(str(tmp_path / "w.db"))
+    db.ensure_group(-1, "T")
+    raid = db.create_raid(-1, "5", "https://x.com/p/status/5", 1, 3600, 1)
+    now = time.time()
+    lock = {"target": 1, "started_at": now - 600, "ends_at": now}
+    assert "Target hit: 1 member commented!" in core.unlock_ongoing_html(db, raid, lock, "target reached", now, True)
+    late = raid["ends_at"] - 30
+    text = core.unlock_ongoing_html(db, raid, lock, "unlocked by an admin", late, True)
+    assert "Unlocked by an admin. The raid ends in under a minute." in text and "another under" not in text
+    db.close()

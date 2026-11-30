@@ -89,14 +89,15 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   fetched or paid for. Members are split over several searches to stay within X's 512 character query limit.
   Once someone is counted they're left out, so checks get cheaper as the raid goes on, and with nobody left
   to look for, no search is made at all.
-- Members are searched by their X account ID, which never changes, so renaming on X doesn't matter. Only if
-  the ID isn't known yet is the registered X name used.
+- Members are searched by their X account ID, which never changes, so renaming on X doesn't matter. A member
+  whose ID isn't known yet is skipped (X's results don't include names, so their replies couldn't be matched,
+  only billed). The bot keeps looking the ID up, and once it's found they're searched in full.
 - Every search in a check covers the same time window, from where the last check ended up to 30 seconds ago
   (X only shows posts in search about 30 seconds after they're made). The next check starts exactly there,
   so nothing is missed between searches and nothing is fetched or billed twice. Each search's replies are
   credited straight away, and the window only moves forward once every search in the check worked.
-- The final check when a raid ends searches up to 10 seconds ago (the closest X allows), so comments made in
-  the last moments of a raid still count.
+- The final check when a raid ends searches up to 15 seconds ago (X allows 10 at the closest; the extra 5
+  covers clock differences), so comments made in the last moments of a raid still count.
 - A member new to the raid (just registered, or after the bot restarted) gets one search of the whole thread,
   so a reply they made before registering still counts.
 - X bills per post returned, not per search, so the extra searches don't add cost.
@@ -122,11 +123,13 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   message: the raid link, how many registered members have commented so far, why it unlocked (target hit,
   lock time over, or an admin unlocked) and how long the raid still runs. No fastest or missed lists.
 - While a raid runs, every 4 hours (`RAID_UPDATE_HOURS`, 0 turns it off) the bot posts "RAID STILL ONGOING"
-  with the link, the time left and how many have commented so far. It's a reply to the raid's message and
-  tags nobody. Each update replaces the previous one. None is posted at the very end. If the bot was offline
+  with the link, the time left and how many have commented so far. It tags nobody. It's a reply to the raid's
+  message when the bot posted that message; on a raid started from someone's own message it's posted on its own,
+  so that person isn't notified every time. Each update replaces the previous one. None is posted at the very end. If the bot was offline
   through several update times, it posts just one when it's back.
 - When the raid ends, the final summary is posted: how many commented, the fastest commenters and who missed
   it. The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
+  They're deleted even if the final summary couldn't be posted, since the raid is over either way.
 - Telegram doesn't let bots change text size, so headings use bold capitals and emoji to stand out.
 - Names in summaries and leaderboards are written without @, so they don't ping people again.
 

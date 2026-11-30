@@ -3,7 +3,6 @@ summaries, leaderboard and CSV files. Kept apart from Telegram so it can be test
 
 import csv
 import io
-import re
 import time
 from datetime import timedelta
 
@@ -37,27 +36,20 @@ def build_tag_messages(db: Database, chat_id: int, batch_size: int = 5,
 
 # ---------------------------------------------------------------- tracking
 
-_X_HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
-
-
 def accounts_to_watch(db: Database, raid) -> list[str]:
-    """Who to ask X about: registered members of the group not yet counted for this raid.
+    """Who to ask X about: X account IDs of the group's registered members not yet counted for this raid.
 
-    Each is their X account ID when known (it never changes, even if they rename),
-    otherwise the X name they registered. Someone already counted is left out,
-    so each check gets cheaper as the raid goes on.
+    Account IDs never change, even if someone renames on X. A member whose ID isn't
+    known yet is left out: X's search results don't include names, so their replies
+    couldn't be matched and would only be billed. The bot keeps trying to look the ID
+    up, and once found they're searched in full. Someone already counted is left out
+    too, so each check gets cheaper as the raid goes on.
     """
     done = {e["user_id"] for e in db.engagements(raid["id"])}
-    found = {}
-    for m in db.list_members(raid["chat_id"]):
-        if not m["registered"] or m["user_id"] is None or m["user_id"] in done:
-            continue
-        x_id, h = m["x_user_id"], m["x_handle"]
-        if x_id and str(x_id).isdigit():
-            found.setdefault(str(x_id), str(x_id))
-        elif h and _X_HANDLE_RE.fullmatch(h):
-            found.setdefault(h.lower(), h)
-    return sorted(found.values(), key=str.lower)
+    ids = {str(m["x_user_id"]) for m in db.list_members(raid["chat_id"])
+           if m["registered"] and m["user_id"] is not None and m["user_id"] not in done
+           and m["x_user_id"] and str(m["x_user_id"]).isdigit()}
+    return sorted(ids)
 
 
 def record_replies(db: Database, raid, replies: list[Reply]) -> int:
@@ -149,16 +141,18 @@ def _progress_line(db: Database, raid, tracking_on: bool) -> str:
 def unlock_ongoing_html(db: Database, raid, lock, reason: str, now: float, tracking_on: bool) -> str:
     """Posted when a lock ends while its raid keeps running. Short on purpose:
     the fastest and missed lists only come in the final summary."""
-    left = minutes_left(raid["ends_at"] - now)
+    seconds = raid["ends_at"] - now
+    runs = "the raid ends in under a minute" if seconds < 60 else f"the raid runs for another {minutes_left(seconds)}"
     if reason == "target reached":
-        why = f"🎯 Target hit: {lock['target']} members commented! Keep it going, the raid runs for another {left}."
+        who = "member" if lock["target"] == 1 else "members"
+        why = f"🎯 Target hit: {lock['target']} {who} commented! Keep it going, {runs}."
     elif reason == "time ran out":
         length = minutes_left(lock["ends_at"] - lock["started_at"])
-        why = f"⏱ The {length} lock is over. Keep the comments coming, the raid runs for another {left}."
+        why = f"⏱ The {length} lock is over. Keep the comments coming, {runs}."
     elif reason == "unlocked by an admin":
-        why = f"🔓 Unlocked by an admin. The raid runs for another {left}."
+        why = f"🔓 Unlocked by an admin. {runs[0].upper() + runs[1:]}."
     else:
-        why = f"The raid runs for another {left}."
+        why = f"{runs[0].upper() + runs[1:]}."
     return "\n".join([
         "🔓 <b>CHAT UNLOCKED</b>",
         RAID_ONGOING_LINE,

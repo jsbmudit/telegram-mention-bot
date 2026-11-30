@@ -137,7 +137,7 @@ DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
-                "updates_sent", "update_message_id"}
+                "updates_sent", "update_message_id", "bot_message"}
 
 
 class Database:
@@ -165,6 +165,9 @@ class Database:
             # "Raid still ongoing" updates posted so far, and the latest one (replaced by the next).
             self.conn.execute("ALTER TABLE raids ADD COLUMN updates_sent INTEGER NOT NULL DEFAULT 0")
             self.conn.execute("ALTER TABLE raids ADD COLUMN update_message_id INTEGER")
+        if "bot_message" not in raid_cols:
+            # 1 if the bot posted the raid's message (updates reply to it), 0 if it's someone's own message.
+            self.conn.execute("ALTER TABLE raids ADD COLUMN bot_message INTEGER NOT NULL DEFAULT 1")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
