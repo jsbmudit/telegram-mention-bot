@@ -436,8 +436,9 @@ async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float)
     """Every few hours (4 by default) post "raid still ongoing" with the link and the count so far.
 
     Posted as a reply to the raid's message, with no tags. Each update replaces the
-    previous one, and the final summary removes the last. None is posted at or after
-    the raid's end, since the final summary covers that.
+    previous one and removes any earlier "Chat unlocked" message of the raid, so only
+    one "raid still ongoing" message shows; the final summary removes the last.
+    None is posted at or after the raid's end, since the final summary covers that.
     """
     every = get_cfg(context).raid_update_interval
     if not every:
@@ -469,6 +470,10 @@ async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float)
     db.update_raid(raid["id"], update_message_id=sent.message_id)
     if raid["update_message_id"]:
         await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+    # The update has the newer count, so earlier "Chat unlocked" messages of this raid go.
+    for done in db.lock_summaries_for_raid(raid["id"]):
+        await safe_delete(context, raid["chat_id"], done["summary_message_id"])
+        db.set_lock_summary(done["id"], None)
 
 
 # ---------------------------------------------------------------- ending
