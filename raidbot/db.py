@@ -126,6 +126,17 @@ CREATE TABLE IF NOT EXISTS feeds (
     UNIQUE (chat_id, x_user_id)
 );
 
+-- Every reply fetched for a raid, from anyone. Members are credited from these, so
+-- someone who registers (or whose X account ID is found) mid-raid still gets credit
+-- for a comment made earlier, without fetching it from X again.
+CREATE TABLE IF NOT EXISTS raid_replies (
+    raid_id    INTEGER NOT NULL,
+    tweet_id   TEXT NOT NULL,
+    author_id  TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (raid_id, tweet_id)
+);
+
 -- Small bits of bot-wide state, such as when the last backup was sent.
 CREATE TABLE IF NOT EXISTS bot_state (
     key   TEXT PRIMARY KEY,
@@ -136,7 +147,8 @@ CREATE TABLE IF NOT EXISTS bot_state (
 DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week"}
-_RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id"}
+_RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
+                "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
 
 class Database:
@@ -156,6 +168,22 @@ class Database:
             self.conn.execute("ALTER TABLE locks ADD COLUMN message_id INTEGER")
         if "summary_message_id" not in lock_cols:
             self.conn.execute("ALTER TABLE locks ADD COLUMN summary_message_id INTEGER")
+        raid_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raids)")}
+        if "searched_until" not in raid_cols:
+            # End of the last time window whose replies were all fetched (seconds since 1970).
+            self.conn.execute("ALTER TABLE raids ADD COLUMN searched_until INTEGER")
+        if "updates_sent" not in raid_cols:
+            # "Raid still ongoing" updates posted so far, and the latest one (replaced by the next).
+            self.conn.execute("ALTER TABLE raids ADD COLUMN updates_sent INTEGER NOT NULL DEFAULT 0")
+            self.conn.execute("ALTER TABLE raids ADD COLUMN update_message_id INTEGER")
+        if "gap_end" not in raid_cols:
+            # A window cut short by X's page limit: [searched_until, gap_end) is still to fetch,
+            # and everything up to done_until after it is already fetched.
+            self.conn.execute("ALTER TABLE raids ADD COLUMN gap_end INTEGER")
+            self.conn.execute("ALTER TABLE raids ADD COLUMN done_until INTEGER")
+        if "bot_message" not in raid_cols:
+            # 1 if the bot posted the raid's message (updates reply to it), 0 if it's someone's own message.
+            self.conn.execute("ALTER TABLE raids ADD COLUMN bot_message INTEGER NOT NULL DEFAULT 1")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
@@ -528,6 +556,20 @@ class Database:
             """,
             (raid_id,),
         )
+
+    def add_raid_replies(self, raid_id: int, replies) -> None:
+        """Remember fetched replies (anything already saved is skipped)."""
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO raid_replies(raid_id, tweet_id, author_id, created_at) VALUES(?, ?, ?, ?)",
+            [(raid_id, r.tweet_id, r.author_id, r.created_at) for r in replies],
+        )
+        self.conn.commit()
+
+    def clear_raid_replies(self, raid_id: int) -> None:
+        self._run("DELETE FROM raid_replies WHERE raid_id = ?", (raid_id,))
+
+    def raid_replies(self, raid_id: int) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM raid_replies WHERE raid_id = ? ORDER BY created_at", (raid_id,))
 
     def engagement_count(self, raid_id: int) -> int:
         return self._one("SELECT COUNT(*) AS n FROM engagements WHERE raid_id = ?", (raid_id,))["n"]

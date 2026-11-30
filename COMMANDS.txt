@@ -57,7 +57,10 @@ FOR ADMINS: TAGGING AND RAIDS
       2. the message you're replying to
       3. the last X link you posted in the group (within 24 hours)
     A raid lasts 12 hours. While it runs, the bot checks the post's replies
-    every minute and counts comments from registered members only.
+    every minute and counts comments from registered members only. Members
+    are found by their X account, so changing your X username doesn't matter.
+    If someone comments first and registers during the raid, their comment
+    still counts.
     @allraid, /raidall and /allraid do the same thing.
 
 @raidall as a reply (raid your own message)
@@ -254,7 +257,14 @@ KEEPING THE CHAT CLEAN
 AUTOMATIC THINGS
 ----------------
 - Raid summary when a raid ends: how many commented, the fastest, and who missed it.
-- Lock summary when a lock ends, whether the target was reached, time ran out or an admin unlocked.
-  It stays until the raid ends, then the final raid summary replaces it.
+- "CHAT UNLOCKED / RAID STILL ONGOING" when a lock ends while the raid runs:
+  the link, how many have commented so far, why it unlocked and how long the
+  raid still runs. It stays until the raid ends, then the final summary
+  replaces it.
+- "RAID STILL ONGOING" every 4 hours while a raid runs: the link, time left
+  and how many have commented so far. No tags. It replies to the raid message
+  the bot posted (on a raid started from someone's own message, it's posted on
+  its own so they aren't notified every time).
+  Each one replaces the previous one, and the final summary removes the last.
 - Welcome message for new members, with a Register button.
 - New members are added to the tag list automatically, and people who leave are removed.

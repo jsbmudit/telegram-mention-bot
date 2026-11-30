@@ -4,6 +4,7 @@ Nothing here touches the network or a real group.
 """
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import os
@@ -135,8 +136,24 @@ class FakeX:
         self.post_info_calls = getattr(self, "post_info_calls", 0) + 1
         return tweet_id, PostAuthor(name="Andyyy", username="andyyy")
 
-    async def search_replies(self, conversation_id, since_id=None):
-        return list(self.replies), None
+    cap = None          # set to model X's page limit: at most this many replies per fetch
+    honor_end = False   # set to model end_time (test replies are usually timestamped "now")
+
+    async def thread_replies(self, conversation_id, start_time=None, end_time=None, max_pages=20):
+        """Like X: every reply in [start_time, end_time), newest first, without author names.
+        With cap, only the newest `cap` come back and complete is False if there were more."""
+        self.search_start = getattr(self, "search_start", []) + [start_time]
+        self.search_end = getattr(self, "search_end", []) + [end_time]
+        found = sorted((dataclasses.replace(r, author_username=None)  # real X's results carry no names
+                        for r in self.replies
+                        if (start_time is None or r.created_at >= start_time)
+                        and (not self.honor_end or end_time is None or r.created_at < end_time)),
+                       key=lambda r: -r.created_at)
+        complete = self.cap is None or len(found) <= self.cap
+        if self.cap is not None:
+            found = found[:self.cap]
+        self.returned = getattr(self, "returned", 0) + len(found)  # what X would bill for
+        return found, complete
 
     async def close(self):
         pass
@@ -300,7 +317,8 @@ async def _full_raid_flow(tmp_path):
     await h.register(BOB, "bobx", wallet(2))
     assert db.get_user(12)["registered_at"]
     h.x.replies.append(Reply("9003", "222", "BobX", t0 + 400))
-    db.update_raid(raid["id"], last_checked_at=0)
+    # A minute passes before the next check.
+    db.update_raid(raid["id"], last_checked_at=0, searched_until=db.get_raid(raid["id"])["searched_until"] - 60)
     tg.clear()
     await tracking_job(h.ctx)
     perms = tg.of("setChatPermissions")
@@ -309,7 +327,11 @@ async def _full_raid_flow(tmp_path):
     restored = json.loads(restored) if isinstance(restored, str) else restored
     assert restored.get("can_send_messages") is True and restored.get("can_send_photos") is False
     summary = tg.texts()[-1]
-    assert "Chat unlocked: target reached" in summary and "Commented: 2 of 2" in summary
+    # The raid keeps going, so the unlock message says so, without fastest/missed lists.
+    assert summary.startswith("🔓 <b>CHAT UNLOCKED</b>\n🚨 <b>RAID STILL ONGOING</b> 🚨")
+    assert "2 of 2 registered members have commented so far" in summary
+    assert "🎯 Target hit: 2 members commented!" in summary and "the raid runs for another 12h" in summary
+    assert "Fastest" not in summary and "Missed" not in summary and "time ran out" not in summary
     assert db.active_lock(CHAT["id"]) is None
     unlock_summary_id = db.lock_summaries_for_raid(raid["id"])[0]["summary_message_id"]
     assert unlock_summary_id
@@ -503,7 +525,7 @@ async def _cleanup_and_named_templates(tmp_path):
     await h.send(ADMIN, "/raidunlock")
     assert notice_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
     summary = tg.texts()[-1]
-    assert "Chat unlocked" in summary
+    assert "CHAT UNLOCKED" in summary and "RAID STILL ONGOING" in summary and "Unlocked by an admin" in summary
     assert all(r["message_id"] != notice_id for r in db.due_deletes(time.time() + 10 ** 6))
 
     # The fast delete job actually removes due messages.
@@ -879,10 +901,13 @@ async def _lock_notice_updates_live(tmp_path):
     notice_id = db.active_lock(chat_id)["message_id"]
 
     # A registered member comments: the same message is edited with the new count.
-    h.x.replies = [Reply("9201", "111", None, raid["started_at"] + 30)]
+    # A spam reply is fetched with everything else, but never counted.
+    h.x.replies = [Reply("9201", "111", None, raid["started_at"] + 30),
+                   Reply("9202", "666", "spambot", raid["started_at"] + 31)]
     db.update_raid(raid["id"], last_checked_at=0)
     tg.clear()
     await tracking_job(h.ctx)
+    assert db.engagement_count(raid["id"]) == 1
     edits = tg.of("editMessageText")
     assert len(edits) == 1 and int(edits[0]["message_id"]) == notice_id
     assert "Commented so far: <b>1 of 3</b>" in edits[0]["text"] and "🟩🟩🟩⬜" in edits[0]["text"]
@@ -904,4 +929,413 @@ async def _lock_notice_updates_live(tmp_path):
     tg.clear()
     await h.send(ADMIN, "/raidunlock")
     assert notice_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    await h.app.shutdown()
+
+
+def test_whole_thread_fetched_once_and_late_credit(tmp_path):
+    asyncio.run(_whole_thread_fetched_once_and_late_credit(tmp_path))
+
+
+async def _whole_thread_fetched_once_and_late_credit(tmp_path):
+    import types
+    import raidbot.h_raid as h_raid
+    from raidbot.xapi import XRateLimited
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.send(BOB, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    old = time.time() - 3600  # comments made before the first check
+
+    # A clock for the raid checks that moves forward a minute per check, like the real one.
+    offset = [0]
+    real_time = time.time
+    h_raid.time = types.SimpleNamespace(time=lambda: real_time() + offset[0])
+    now = h_raid.time.time
+
+    async def check():
+        offset[0] += 60
+        db.update_raid(raid["id"], last_checked_at=0)
+        x.search_start, x.search_end, x.returned = [], [], 0
+        await tracking_job(h.ctx)
+
+    try:
+        # First check: the whole thread (no start time). Everything is fetched and saved, spam too,
+        # but only Alice (registered) is counted. Bob commented but hasn't registered yet.
+        x.replies = [Reply("9001", "111", None, old), Reply("9500", "666", "spambot", old),
+                     Reply("9100", "222", None, old)]
+        await check()
+        assert x.search_start == [None] and x.returned == 3
+        assert abs(x.search_end[0] - (now() - 30)) < 2  # up to 30 seconds ago
+        assert db.engagement_count(raid["id"]) == 1 and len(db.raid_replies(raid["id"])) == 3
+        first_end = x.search_end[0]
+
+        # Next minute: only the new window (plus 30 seconds of overlap) is asked for,
+        # so the earlier replies aren't fetched (or billed) again.
+        await check()
+        assert x.search_start == [first_end - 30] and x.returned == 0
+
+        # Bob registers: his earlier comment is counted from the saved replies, nothing fetched again.
+        await h.register(BOB, "bobx", wallet(2))
+        await check()
+        assert x.returned == 0 and db.engagement_count(raid["id"]) == 2
+
+        # A member whose X account ID wasn't known: counted as soon as the ID is found.
+        db.upsert_user_profile(13, "newbie", "Newbie")
+        db.upsert_member(chat_id, 13, "newbie", "Newbie")
+        db.register_user(13, "newbie", "Newbie", "newbiex", None, wallet(3))
+        x.replies.append(Reply("9600", "333", None, now() - 45))
+        await check()
+        assert x.returned == 1 and db.engagement_count(raid["id"]) == 2  # fetched, but no ID to match yet
+        db.set_x_user_id(13, "333")
+        await check()
+        assert x.returned == 0 and db.engagement_count(raid["id"]) == 3  # matched from what was saved
+
+        # A failed fetch doesn't move the window; the next check fetches the missed time once.
+        before = db.get_raid(raid["id"])["searched_until"]
+        real_search = x.thread_replies
+
+        async def broken(*args, **kwargs):
+            raise XRateLimited(now() + 60)
+
+        x.thread_replies = broken
+        x.replies.append(Reply("9700", "999", None, now() + 10))
+        try:
+            await check()
+        finally:
+            x.thread_replies = real_search
+        assert db.get_raid(raid["id"])["searched_until"] == before
+        h.app.bot_data["x_paused_until"] = 0
+        await check()
+        assert x.search_start == [before - 30] and x.returned == 1
+
+        # A comment X only made searchable after its window was checked: the overlap still catches it.
+        db.upsert_user_profile(14, "rando", "Rando")
+        db.upsert_member(chat_id, 14, "rando", "Rando")
+        db.register_user(14, "rando", "Rando", "randox", "444", wallet(4))
+        last_end = db.get_raid(raid["id"])["searched_until"]
+        x.replies.append(Reply("9800", "444", None, last_end - 10))  # made inside the last window, shown late
+        await check()
+        assert db.engagement_count(raid["id"]) == 4
+
+        # The final check when the raid ends goes up to 20 seconds ago, and saved replies are cleared.
+        offset[0] += 60
+        x.search_end = []
+        await h.send(ADMIN, "/endraid")
+        assert x.search_end and abs(x.search_end[-1] - (now() - 20)) < 2
+        assert db.get_raid(raid["id"])["status"] == "ended" and db.raid_replies(raid["id"]) == []
+    finally:
+        h_raid.time = time
+    await h.app.shutdown()
+
+
+def test_raid_updates_and_unlock_message(tmp_path):
+    asyncio.run(_raid_updates_and_unlock_message(tmp_path))
+
+
+async def _raid_updates_and_unlock_message(tmp_path):
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    db.add_engagement(raid["id"], 11, "9001", "https://x.com/AliceX/status/9001", raid["started_at"] + 20)
+
+    # Lock times out while the raid keeps going: "raid still ongoing", the lock length and time left.
+    await h.send(ADMIN, "/raidlock 5 30m")
+    # 31 minutes pass: move the lock's start and end back together.
+    db.conn.execute("UPDATE locks SET started_at = started_at - 1860, ends_at = ends_at - 1860 WHERE active = 1")
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    msg = [t for t in tg.texts() if "CHAT UNLOCKED" in t]
+    assert len(msg) == 1
+    assert "RAID STILL ONGOING" in msg[0] and "1 of 1 registered members have commented so far" in msg[0]
+    assert "⏱ The 30 min lock is over. Keep the comments coming, the raid runs for another 12h." in msg[0]
+    assert "Fastest" not in msg[0] and "Missed" not in msg[0]
+
+    def age(hours):
+        """Pretend the raid started this many hours ago (it still lasts 12 hours)."""
+        started = time.time() - hours * 3600
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (started, started + 12 * 3600, raid["id"]))
+        db.conn.commit()
+
+    def updates():
+        return [p for p in tg.of("sendMessage") if p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>")]
+
+    # Before 4 hours: nothing.
+    age(3.9)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # At 4 hours: one update, as a reply to the raid's pinned message, with the link and count. No tags.
+    age(4.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    first = updates()
+    assert len(first) == 1
+    text = first[0]["text"]
+    assert f"Raid #1 · 8h left" in text and POST in text
+    assert "1 of 1 registered members have commented so far" in text
+    assert text.endswith("Haven't commented yet? There's still time 👆") and "@" not in text.replace(POST, "")
+    reply = first[0]["reply_parameters"]
+    reply = json.loads(reply) if isinstance(reply, str) else reply
+    assert reply["message_id"] == raid["message_id"]
+    first_id = db.get_raid(raid["id"])["update_message_id"]
+    assert first_id
+
+    # Same 4-hour slot again: nothing new.
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # At 8 hours: a new update, and the 4-hour one is deleted.
+    age(8.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert len(updates()) == 1 and "4h left" in updates()[0]["text"]
+    assert first_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    second_id = db.get_raid(raid["id"])["update_message_id"]
+
+    # Near the end (11h59m): no update at 12 hours, the final summary covers it.
+    age(11.98)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert updates() == []
+
+    # The raid ends: the final summary has the full details and removes the last update.
+    age(12.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    final = [t for t in tg.texts() if "Raid #1 is over" in t]
+    assert len(final) == 1 and "Fastest" in final[0]
+    assert second_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    assert db.get_raid(raid["id"])["update_message_id"] is None
+    await h.app.shutdown()
+
+
+def test_raid_updates_catch_up_once_and_can_be_off(tmp_path):
+    asyncio.run(_raid_updates_catch_up_once_and_can_be_off(tmp_path))
+
+
+async def _raid_updates_catch_up_once_and_can_be_off(tmp_path):
+    import dataclasses
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    await h.send(ADMIN, "/addusers @alice")
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(CHAT["id"])
+    started = time.time() - 9 * 3600  # the bot was offline through the 4h and 8h marks
+    db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?", (started, started + 12 * 3600, raid["id"]))
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    await housekeeping_job(h.ctx)
+    assert sum(p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>") for p in tg.of("sendMessage")) == 1  # just one
+    assert db.get_raid(raid["id"])["updates_sent"] == 2
+
+    # RAID_UPDATE_HOURS=0 turns the updates off.
+    h.app.bot_data["cfg"] = dataclasses.replace(h.app.bot_data["cfg"], raid_update_interval=0)
+    db.update_raid(raid["id"], updates_sent=0)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert not any(p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>") for p in tg.of("sendMessage"))
+    await h.app.shutdown()
+
+
+def test_raid_update_edge_cases(tmp_path):
+    asyncio.run(_raid_update_edge_cases(tmp_path))
+
+
+async def _raid_update_edge_cases(tmp_path):
+    from raidbot.h_raid import post_raid_update
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice")
+
+    def age(raid_id, hours):
+        started = time.time() - hours * 3600
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (started, started + 12 * 3600, raid_id))
+        db.conn.commit()
+
+    def updates():
+        return [p for p in tg.of("sendMessage") if p["text"].startswith("🚨 <b>RAID STILL ONGOING</b>")]
+
+    # A raid on a member's own message: updates are NOT replies to it (that would notify them each time).
+    link = "https://x.com/Burnt/status/1861234567890444444"
+    await h.send(ALICE, f"look {link}")
+    alices = {"message_id": h.last_id, "date": int(time.time()), "chat": CHAT, "from": ALICE, "text": f"look {link}"}
+    await h.send(ADMIN, "@raidall", reply_to=alices)
+    raid = db.latest_raid(chat_id)
+    assert raid["bot_message"] == 0
+    age(raid["id"], 4.01)
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert len(updates()) == 1 and "reply_parameters" not in updates()[0]
+
+    # An update for a raid that has just ended is not posted.
+    stale = db.get_raid(raid["id"])
+    db.update_raid(raid["id"], updates_sent=0)
+    db.finish_raid(raid["id"], "test")
+    tg.clear()
+    await post_raid_update(h.ctx, stale, stale["started_at"] + 8.01 * 3600)
+    assert updates() == []
+
+    # If the final summary can't be posted, the "still ongoing" messages still come down.
+    db.set_group(chat_id, "last_tag_at", 0)
+    await h.send(ADMIN, "@raidall https://x.com/Burnt/status/1861234567890555000")
+    raid2 = db.latest_raid(chat_id)
+    assert raid2["bot_message"] == 1
+    age(raid2["id"], 4.01)
+    await housekeeping_job(h.ctx)
+    update_id = db.get_raid(raid2["id"])["update_message_id"]
+    assert update_id
+    tg.blocked.add(chat_id)  # sending to the group fails
+    tg.clear()
+    try:
+        await h.send(ADMIN, "/endraid")
+    finally:
+        tg.blocked.discard(chat_id)
+    assert db.get_raid(raid2["id"])["status"] == "ended"
+    assert update_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    await h.app.shutdown()
+
+
+def test_unlock_wording_edge_cases(tmp_path):
+    from raidbot import core
+    from raidbot.db import Database
+    db = Database(str(tmp_path / "w.db"))
+    db.ensure_group(-1, "T")
+    raid = db.create_raid(-1, "5", "https://x.com/p/status/5", 1, 3600, 1)
+    now = time.time()
+    lock = {"target": 1, "started_at": now - 600, "ends_at": now}
+    assert "Target hit: 1 member commented!" in core.unlock_ongoing_html(db, raid, lock, "target reached", now, True)
+    late = raid["ends_at"] - 30
+    text = core.unlock_ongoing_html(db, raid, lock, "unlocked by an admin", late, True)
+    assert "Unlocked by an admin. The raid ends in under a minute." in text and "another under" not in text
+    db.close()
+
+
+def test_busy_thread_never_loses_replies(tmp_path):
+    asyncio.run(_busy_thread_never_loses_replies(tmp_path))
+
+
+async def _busy_thread_never_loses_replies(tmp_path):
+    """X returns at most a page limit of replies per fetch, newest first. A window with more than
+    that is finished on later fetches (oldest part first), so no comment is ever skipped."""
+    import types
+    import raidbot.h_raid as h_raid
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    # 20 registered members, each with one comment spread over the last hour.
+    for i in range(20):
+        uid = 100 + i
+        db.upsert_user_profile(uid, f"m{i}", f"M{i}")
+        db.upsert_member(chat_id, uid, f"m{i}", f"M{i}")
+        db.register_user(uid, f"m{i}", f"M{i}", f"mx{i}", str(5000 + i), wallet(10 + i))
+    base = int(time.time()) - 3600  # X's times are whole seconds
+    x.replies = [Reply(str(7000 + i), str(5000 + i), None, base + i * 60) for i in range(20)]
+    x.cap, x.honor_end = 3, True  # only 3 replies per fetch, like a page limit
+
+    offset = [0]
+    real_time = time.time
+    h_raid.time = types.SimpleNamespace(time=lambda: real_time() + offset[0])
+    try:
+        checks = 0
+        while db.engagement_count(raid["id"]) < 20 and checks < 10:
+            offset[0] += 60
+            db.update_raid(raid["id"], last_checked_at=0)
+            await tracking_job(h.ctx)
+            checks += 1
+        # A few fetches per check, 3 replies each (each fetch re-reads the oldest second, in case
+        # several replies share it): all 20 arrive within a few checks and none is skipped.
+        assert db.engagement_count(raid["id"]) == 20 and checks <= 5
+        assert len(db.raid_replies(raid["id"])) == 20
+        after = db.get_raid(raid["id"])
+        assert after["gap_end"] is None and after["searched_until"] is not None  # caught up
+
+        # New comments after catching up are fetched normally.
+        x.replies.append(Reply("7999", "5000", None, h_raid.time.time() - 40))
+        offset[0] += 60
+        db.update_raid(raid["id"], last_checked_at=0)
+        await tracking_job(h.ctx)
+        assert "7999" in [r["tweet_id"] for r in db.raid_replies(raid["id"])]
+    finally:
+        h_raid.time = time
+    await h.app.shutdown()
+
+
+def test_final_check_failure_still_credits_and_same_second_overflow(tmp_path):
+    asyncio.run(_final_check_failure_still_credits(tmp_path))
+
+
+async def _final_check_failure_still_credits(tmp_path):
+    from raidbot.xapi import XRateLimited
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    for i in range(6):
+        uid = 200 + i
+        db.upsert_user_profile(uid, f"f{i}", f"F{i}")
+        db.upsert_member(chat_id, uid, f"f{i}", f"F{i}")
+        db.register_user(uid, f"f{i}", f"F{i}", f"fx{i}", str(6000 + i), wallet(30 + i))
+    base = int(time.time()) - 3600
+    x.replies = [Reply(str(8000 + i), str(6000 + i), None, base + i * 60) for i in range(6)]
+    x.cap, x.honor_end = 3, True
+
+    # The final check (at /endraid) gets the newest 3, then X fails on the next fetch.
+    real = x.thread_replies
+    calls = []
+
+    async def fails_second_time(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise XRateLimited(time.time() + 60)
+        return await real(*args, **kwargs)
+
+    x.thread_replies = fails_second_time
+    try:
+        await h.send(ADMIN, "/endraid")
+    finally:
+        x.thread_replies = real
+    # The 3 replies fetched before the failure were credited, not thrown away with the saved replies.
+    assert db.get_raid(raid["id"])["status"] == "ended"
+    assert db.engagement_count(raid["id"]) == 3 and db.raid_replies(raid["id"]) == []
+
+    # More replies in one second than X returns at once: only that second's extras are skipped,
+    # older replies are still fetched.
+    db.set_group(chat_id, "last_tag_at", 0)
+    await h.send(ADMIN, "@raidall https://x.com/Burnt/status/1861234567890666666")
+    raid2 = db.latest_raid(chat_id)
+    same = base + 1000
+    x.replies = [Reply(str(8100 + i), str(6000 + i), None, same) for i in range(5)] + \
+                [Reply("8199", "6005", None, base)]
+    db.update_raid(raid2["id"], last_checked_at=0)
+    for _ in range(3):
+        db.update_raid(raid2["id"], last_checked_at=0)
+        await tracking_job(h.ctx)
+    ids = {r["tweet_id"] for r in db.raid_replies(raid2["id"])}
+    assert "8199" in ids and len(ids) >= 4  # the older reply arrived; at most 2 same-second extras skipped
     await h.app.shutdown()

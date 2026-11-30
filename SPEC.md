@@ -83,10 +83,26 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 ## 5. Tracking (X API)
 
-- While a raid is live, the bot checks the post's replies every minute (`TRACK_INTERVAL_MINUTES`, also every minute while the chat is locked, `LOCK_CHECK_INTERVAL_MINUTES`). X bills per post returned, and each reply is fetched only once, so frequent checks shouldn't add cost. Confirm this on the X Developer Console after the first real raid.
+- While a raid is live, the bot checks the post's replies every minute (`TRACK_INTERVAL_MINUTES`, also every minute while the chat is locked, `LOCK_CHECK_INTERVAL_MINUTES`).
+- Each check fetches every reply under the raid post (`conversation_id:<post> is:reply`), from anyone, so
+  nothing is missed. One search per raid per check.
+- Every reply fetched is saved for the raid. Members are credited from all saved replies, so someone who
+  registers mid-raid, or whose X account ID is only found later, still gets credit for an earlier comment
+  without anything being fetched again. Spam and outsiders' replies are saved but never counted. Saved
+  replies are cleared when the raid ends.
+- Each check covers the time since the last one, up to 30 seconds ago (X only shows posts in search about
+  30 seconds after they're made), plus 30 seconds of overlap with the previous check, so a reply X took
+  longer than usual to show is still caught. Nothing falls between checks. Most replies are fetched once;
+  the ones in the overlap can be fetched twice. The first check has no start, so it gets the whole thread.
+  If a check fails, the window doesn't move and the next check fetches it.
+- X returns at most 2,000 replies per fetch (newest first). If a window has more, the bot remembers the
+  older part it didn't get yet and fetches it first, oldest last, up to 3 fetches per check (10 for the final
+  check), so no comment is skipped on a very busy post.
+- The final check when a raid ends searches up to 20 seconds ago (X allows 10 at the closest; the extra
+  time covers clock differences), so comments made in the last moments of a raid still count.
 - Replies are matched to members by X account ID only; the search doesn't ask X for author profiles, which may be billed as user reads. Members who registered before the X key was set get their ID looked up once.
 - The post author's name for `{xname}` comes from X's free embed service first; the paid API is only used if that fails.
-- Only registered members count. Replies from outsiders are ignored.
+- Only registered members count.
 - Any reply in the post's thread counts, but only one per person. The time of their first reply is used.
 - Each person's response time is saved, for example "2m 14s after the raid started".
 
@@ -102,9 +118,18 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 ## 7. Summaries
 
-- Posted when a lock ends, whatever ended it, and when a raid ends.
-- When the raid ends, its "Chat unlocked" summaries are deleted and only the final raid summary stays.
-- Contents: how many commented, the fastest commenters, and who missed it.
+- When a lock ends and the raid is still running, the bot posts a short "CHAT UNLOCKED / RAID STILL ONGOING"
+  message: the raid link, how many registered members have commented so far, why it unlocked (target hit,
+  lock time over, or an admin unlocked) and how long the raid still runs. No fastest or missed lists.
+- While a raid runs, every 4 hours (`RAID_UPDATE_HOURS`, 0 turns it off) the bot posts "RAID STILL ONGOING"
+  with the link, the time left and how many have commented so far. It tags nobody. It's a reply to the raid's
+  message when the bot posted that message; on a raid started from someone's own message it's posted on its own,
+  so that person isn't notified every time. Each update replaces the previous one. None is posted at the very end. If the bot was offline
+  through several update times, it posts just one when it's back.
+- When the raid ends, the final summary is posted: how many commented, the fastest commenters and who missed
+  it. The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
+  They're deleted even if the final summary couldn't be posted, since the raid is over either way.
+- Telegram doesn't let bots change text size, so headings use bold capitals and emoji to stand out.
 - Names in summaries and leaderboards are written without @, so they don't ping people again.
 
 ## 8. CSV reports (admins only, sent privately)

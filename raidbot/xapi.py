@@ -6,7 +6,7 @@ Error messages carry the endpoint and status code, nothing else.
 
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -79,6 +79,11 @@ class Post:
     created_at: float
     photo_url: str | None = None
     kind: str = "post"  # post, reply, repost or quote
+
+
+def x_time(ts: float) -> str:
+    """Seconds since 1970 as the time format X's search wants."""
+    return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class XClient:
@@ -197,23 +202,45 @@ class XClient:
         return tweet.get("conversation_id")
 
     async def search_replies(self, conversation_id: str, since_id: str | None = None,
-                             max_pages: int = 10) -> tuple[list[Reply], str | None]:
-        """All replies in the post's thread newer than since_id.
+                             max_pages: int = 20, start_time: float | None = None,
+                             end_time: float | None = None) -> tuple[list[Reply], str | None]:
+        """Every reply in the post's thread. Returns (replies, newest_id)."""
+        replies, newest, _ = await self._search(f"conversation_id:{conversation_id} is:reply", since_id,
+                                                max_pages, start_time, end_time)
+        return replies, newest
 
-        Returns (replies, newest_id). Uses recent search, which covers 7 days,
-        plenty for a 12 hour raid.
+    async def thread_replies(self, conversation_id: str, start_time: float | None = None,
+                             end_time: float | None = None, max_pages: int = 20) -> tuple[list[Reply], bool]:
+        """Every reply in the post's thread made in [start_time, end_time).
+
+        Returns (replies, complete). X sends the newest first, 100 per page; after
+        max_pages it stops, and complete is False: the replies older than the
+        oldest one returned still need fetching. Uses recent search, which covers
+        7 days, plenty for a 12 hour raid.
         """
+        replies, _, complete = await self._search(f"conversation_id:{conversation_id} is:reply", None,
+                                                  max_pages, start_time, end_time)
+        return replies, complete
+
+    async def _search(self, query: str, since_id: str | None, max_pages: int,
+                      start_time: float | None = None, end_time: float | None = None,
+                      ) -> tuple[list[Reply], str | None, bool]:
         # No author profiles are requested: X may bill each profile as a user
         # read. Replies are matched to members by X account ID instead.
         params = {
-            "query": f"conversation_id:{conversation_id} is:reply",
+            "query": query,
             "max_results": 100,
             "tweet.fields": "author_id,created_at,conversation_id",
         }
         if since_id:
             params["since_id"] = since_id
+        if start_time is not None:
+            params["start_time"] = x_time(start_time)
+        if end_time is not None:
+            params["end_time"] = x_time(end_time)
         replies: list[Reply] = []
         newest_id = None
+        complete = False
         for _ in range(max_pages):
             data = await self._get("/tweets/search/recent", params)
             meta = data.get("meta") or {}
@@ -230,6 +257,7 @@ class XClient:
                 )
             token = meta.get("next_token")
             if not token:
+                complete = True
                 break
             params["next_token"] = token
-        return replies, newest_id
+        return replies, newest_id, complete

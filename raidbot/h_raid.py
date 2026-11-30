@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -21,7 +21,7 @@ from .db import DEFAULT_TEMPLATE
 from .utils import (
     X_STATUS_RE, format_duration, handle_from_post_url, is_due, render_template, valid_template_name,
 )
-from .xapi import XApiError, XRateLimited, oembed_author
+from .xapi import Reply, XApiError, XRateLimited, oembed_author
 
 log = logging.getLogger(__name__)
 
@@ -147,14 +147,15 @@ async def start_tagging(update: Update, context: ContextTypes.DEFAULT_TYPE, raid
     # in the background and keep answering other messages meanwhile.
     context.application.create_task(
         _run_tagging(context, msg.chat_id, sender_key(msg), link, template["name"] if template else None,
-                     reply_post.message_id if reply_post else None),
+                     reply_post.message_id if reply_post else None,
+                     bool(reply_post and reply_post.from_user and reply_post.from_user.id == context.bot.id)),
         update=update,
     )
 
 
 async def _run_tagging(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_by: int,
                        link: tuple[str, str] | None, template_name: str | None,
-                       raid_post_id: int | None = None) -> None:
+                       raid_post_id: int | None = None, raid_post_by_bot: bool = False) -> None:
     locks = context.bot_data.setdefault("tag_locks", {})
     lock = locks.setdefault(chat_id, asyncio.Lock())
     async with lock:
@@ -169,7 +170,7 @@ async def _run_tagging(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started
             except TelegramError as e:
                 log.warning("A tag batch failed in chat %s: %s", chat_id, e)
         if link and raid_post_id:
-            await _raid_on_message(context, chat_id, started_by, link[0], link[1], raid_post_id)
+            await _raid_on_message(context, chat_id, started_by, link[0], link[1], raid_post_id, raid_post_by_bot)
         elif link:
             await _post_raid(context, chat_id, started_by, link[0], link[1], template_name)
 
@@ -231,7 +232,7 @@ async def _post_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_b
 
 
 async def _raid_on_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_by: int,
-                           tweet_id: str, url: str, message_id: int) -> None:
+                           tweet_id: str, url: str, message_id: int, bot_message: bool = False) -> None:
     """Start a raid on a message the admin posted themselves. No template is posted."""
     x = get_x(context)
     conv = None
@@ -240,14 +241,17 @@ async def _raid_on_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, sta
             conv = await x.get_conversation_id(tweet_id)
         except XApiError as e:
             log.warning("Couldn't look up the raid post on X: %s", e)
-    await _start_raid(context, chat_id, started_by, tweet_id, url, conv, message_id)
+    await _start_raid(context, chat_id, started_by, tweet_id, url, conv, message_id, bot_message)
 
 
 async def _start_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_by: int,
-                      tweet_id: str, url: str, conv: str | None, message_id: int) -> None:
+                      tweet_id: str, url: str, conv: str | None, message_id: int,
+                      bot_message: bool = True) -> None:
     """Record the raid so replies are tracked, and pin its message with a notification."""
     db, cfg = get_db(context), get_cfg(context)
     raid = db.create_raid(chat_id, tweet_id, url, started_by, cfg.raid_duration, message_id)
+    if not bot_message:
+        db.update_raid(raid["id"], bot_message=0)
     if get_x(context):
         db.update_raid(raid["id"], conversation_id=conv or tweet_id)
 
@@ -291,7 +295,91 @@ async def resolve_x_ids(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> Non
                 log.warning("Two members registered the same X account; skipping the second.")
 
 
-async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
+# X's search only shows a post about 30 seconds after it's made, so each check
+# looks up to this far back from now. Anything newer is picked up next time.
+SEARCH_END_LAG = 30
+# The final check when a raid ends goes closer to "now" (X allows 10 seconds at the
+# closest; 20 leaves room for clock differences), so last-moment comments still count.
+FINAL_SEARCH_END_LAG = 20
+# Each check also re-reads this much of the previous window, so a reply that X took
+# longer than usual to make searchable is still caught. Duplicates are ignored.
+SEARCH_OVERLAP = 30
+# How many fetches one check may make to catch up on a very busy thread
+# (each is up to 2,000 replies). Whatever is left is fetched on the next check.
+CATCH_UP_ROUNDS, FINAL_CATCH_UP_ROUNDS = 3, 10
+
+
+async def _fetch_step(x, db, raid_id: int, conv: str, end: int) -> bool:
+    """Fetch one window of replies and save them. True once everything up to `end` is fetched.
+
+    Normally the window runs from where the last check ended (searched_until, minus a
+    small overlap) to `end`. X sends the newest replies first and stops after its page
+    limit; if a window has more than that, the oldest part is remembered as a gap
+    ([searched_until, gap_end)) and fetched first next time, so nothing is ever skipped.
+    """
+    raid = db.get_raid(raid_id)
+    s, gap, done = raid["searched_until"], raid["gap_end"], raid["done_until"]
+    if gap is None and s is not None and s >= end:
+        return True
+    start = None if s is None else s - SEARCH_OVERLAP
+    stop = gap if gap is not None else end
+    if start is not None and stop <= start:  # nothing left in the gap
+        db.update_raid(raid_id, searched_until=done, gap_end=None, done_until=None)
+        return done >= end
+    found, complete = await x.thread_replies(conv, start_time=start, end_time=stop)
+    db.add_raid_replies(raid_id, found)
+    if not complete and found:
+        new_gap = int(min(r.created_at for r in found)) + 1
+        if gap is None or new_gap < gap:
+            db.update_raid(raid_id, gap_end=new_gap, done_until=done if gap is not None else end)
+            return False
+        # More replies in one second than X returns at once (practically impossible):
+        # skip only the rest of that second and carry on with the older ones.
+        log.warning("Raid #%s: more replies in one second than X returns at once.", raid["raid_no"])
+        db.update_raid(raid_id, gap_end=gap - 1)
+        return False
+    if gap is not None:  # the gap is filled: everything up to done_until is fetched
+        db.update_raid(raid_id, searched_until=done, gap_end=None, done_until=None)
+        return done >= end
+    db.update_raid(raid_id, searched_until=end)
+    return True
+
+
+async def _fetch_and_credit(context: ContextTypes.DEFAULT_TYPE, x, db, raid, conv: str,
+                            final: bool = False) -> int:
+    """Fetch every new reply under the raid post, save them all, and credit registered members.
+
+    Each check covers the time since the last one, up to 30 seconds ago (with a small
+    overlap), so nothing falls between checks. The first check has no start, so it
+    gets the whole thread. If a fetch fails, the window doesn't move and it's tried
+    again next time.
+
+    Members are credited from every reply saved for the raid, not just the new
+    ones, so someone who registers (or whose X account ID is found) mid-raid
+    still gets credit for an earlier comment, without fetching anything again.
+    """
+    end = int(time.time()) - (FINAL_SEARCH_END_LAG if final else SEARCH_END_LAG)
+    try:
+        caught_up = False
+        for _ in range(FINAL_CATCH_UP_ROUNDS if final else CATCH_UP_ROUNDS):
+            if await _fetch_step(x, db, raid["id"], conv, end):
+                caught_up = True
+                break
+        if final and not caught_up:
+            log.warning("Raid #%s: the final check couldn't fetch every reply in time.", raid["raid_no"])
+    finally:
+        # Credit from everything saved, even if a fetch above failed partway.
+        new = credit_saved_replies(db, raid)
+    db.update_raid(raid["id"], last_checked_at=time.time())
+    return new
+
+
+def credit_saved_replies(db, raid) -> int:
+    saved = [Reply(r["tweet_id"], r["author_id"], None, r["created_at"]) for r in db.raid_replies(raid["id"])]
+    return core.record_replies(db, raid, saved)
+
+
+async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid, final: bool = False) -> None:
     """Fetch new replies for one raid and credit registered members."""
     x = get_x(context)
     if not x:
@@ -306,12 +394,7 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
             conv = raid["tweet_id"]
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
-    replies, newest = await x.search_replies(conv, raid["since_id"])
-    new = core.record_replies(db, raid, replies)
-    fields = {"last_checked_at": time.time()}
-    if newest:
-        fields["since_id"] = newest
-    db.update_raid(raid["id"], **fields)
+    new = await _fetch_and_credit(context, x, db, raid, conv, final)
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
@@ -347,6 +430,47 @@ async def tracking_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             await refresh_lock_notice(context, lock)
 
 
+# ---------------------------------------------------------------- updates while a raid runs
+
+async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float) -> None:
+    """Every few hours (4 by default) post "raid still ongoing" with the link and the count so far.
+
+    Posted as a reply to the raid's message, with no tags. Each update replaces the
+    previous one, and the final summary removes the last. None is posted at or after
+    the raid's end, since the final summary covers that.
+    """
+    every = get_cfg(context).raid_update_interval
+    if not every:
+        return
+    due = int((now - raid["started_at"]) // every)
+    if due <= raid["updates_sent"] or raid["started_at"] + due * every >= raid["ends_at"]:
+        return
+    db = get_db(context)
+    raid = db.get_raid(raid["id"])
+    if raid["status"] != "active":
+        return  # ended in the meantime: the final summary covers it
+    db.update_raid(raid["id"], updates_sent=due)  # recorded first, so a failure is never retried every minute
+    text = core.raid_update_html(db, raid, now, tracking_on=bool(get_x(context)))
+    # Reply to the raid message only if the bot posted it: replying to a member's own
+    # message would notify them every time.
+    reply = (ReplyParameters(raid["message_id"], allow_sending_without_reply=True)
+             if raid["message_id"] and raid["bot_message"] else None)
+    try:
+        sent = await context.bot.send_message(raid["chat_id"], text, parse_mode=ParseMode.HTML,
+                                              disable_web_page_preview=True, reply_parameters=reply)
+    except TelegramError as e:
+        log.warning("Couldn't post the raid update in chat %s: %s", raid["chat_id"], e)
+        return
+    if db.get_raid(raid["id"])["status"] != "active":
+        await safe_delete(context, raid["chat_id"], sent.message_id)  # the raid ended while sending
+        return
+    # Save the new update first, then remove the old one, so a raid ending in between
+    # always finds (and deletes) the newest update.
+    db.update_raid(raid["id"], update_message_id=sent.message_id)
+    if raid["update_message_id"]:
+        await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+
+
 # ---------------------------------------------------------------- ending
 
 async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> None:
@@ -356,11 +480,13 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
         return
     if get_x(context):
         try:
-            await poll_raid(context, raid)  # one last check
+            await poll_raid(context, raid, final=True)  # one last check, right up to the end
         except XApiError as e:
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):
         return
+    credit_saved_replies(db, raid)  # in case the final check failed before crediting
+    db.clear_raid_replies(raid["id"])  # only needed while the raid runs
     lock = db.lock_for_raid(raid["id"])
     if lock:
         from .h_lock import finish_lock
@@ -373,11 +499,15 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
         )
     except TelegramError as e:
         log.warning("Couldn't post the raid summary in chat %s: %s", raid["chat_id"], e)
-        return
-    # The final summary replaces any "Chat unlocked" summaries posted during the raid.
+    # The raid is over, so the "Chat unlocked" summaries and the latest "raid still
+    # ongoing" update come down, even if the final summary couldn't be posted.
     for done in db.lock_summaries_for_raid(raid["id"]):
         await safe_delete(context, raid["chat_id"], done["summary_message_id"])
         db.set_lock_summary(done["id"], None)
+    raid = db.get_raid(raid["id"])
+    if raid["update_message_id"]:
+        await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+        db.update_raid(raid["id"], update_message_id=None)
 
 
 async def endraid_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

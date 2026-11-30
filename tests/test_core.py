@@ -174,3 +174,14 @@ def test_feeds_get_pin_column_on_old_databases(tmp_path):
     assert db.feeds_for_chat(CHAT)[0]["pin"] == 0
     db.add_feed(CHAT, "1", "old", None, "posts", None, pin=True)
     assert db.feeds_for_chat(CHAT)[0]["pin"] == 1
+
+
+def test_raid_replies_are_saved_once_in_time_order(tmp_path):
+    db = setup_db(tmp_path)
+    raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
+    db.add_raid_replies(raid["id"], [Reply("2", "111", None, 20.0), Reply("1", "222", None, 10.0)])
+    db.add_raid_replies(raid["id"], [Reply("2", "111", None, 20.0)])  # fetched again: not duplicated
+    rows = db.raid_replies(raid["id"])
+    assert [r["tweet_id"] for r in rows] == ["1", "2"] and rows[0]["author_id"] == "222"
+    other = db.create_raid(CHAT, "501", "https://x.com/p/status/501", 1, 3600, 11)
+    assert db.raid_replies(other["id"]) == []  # kept per raid

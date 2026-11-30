@@ -35,6 +35,7 @@ The bot reads its secrets from environment variables only. Never put them in fil
 | `FEED_INTERVAL_MINUTES` | no | How often to check followed X accounts for new posts (default 1) |
 | `BOT_OWNER_ID` | recommended | Your Telegram user ID. You get the backups and can run `/backup`. Without it, automatic backups are off |
 | `BACKUP_INTERVAL_HOURS` | no | How often the automatic backup is sent (default 24, at most once an hour) |
+| `RAID_UPDATE_HOURS` | no | How often "raid still ongoing" is posted during a raid (default 4, 0 turns it off) |
 
 ```bash
 python3 -m venv .venv
@@ -84,8 +85,11 @@ The copy is made with SQLite's own backup feature, so it's complete and consiste
 
 ## X API cost
 
-X bills per post returned ($0.005 per post read at the time of writing), not per check. Each reply is
-fetched once, so a raid costs about $0.005 times the number of replies the post gets. A `/register`
+X bills per post returned ($0.005 per post read at the time of writing), not per check. During a raid the
+bot fetches every reply under the post, so a raid costs about $0.005 times the number of replies the post
+gets (spam included), for example about $1 for 200 replies. Each check also re-reads the last 30 seconds
+of the previous one, so a reply X shows late isn't missed. On a raid where replies keep coming in, that adds
+up to about half again, so roughly $1.50 instead of $1. A `/register`
 costs one profile read ($0.01). An X feed costs $0.005 per new post. Check the X Developer Console
 after the first real raid to confirm.
 

@@ -174,3 +174,41 @@ def test_minutes_left_and_progress_bar():
     assert progress_bar(3, 10) == "🟩" * 3 + "⬜" * 7
     assert progress_bar(1, 3) == "🟩" * 3 + "⬜" * 7
     assert progress_bar(15, 10) == "🟩" * 10  # never more than full
+
+
+def test_search_window_is_sent_to_x():
+    import asyncio
+    import httpx
+    from raidbot.xapi import XClient, x_time
+
+    assert x_time(1764528000) == "2025-11-30T18:40:00Z"
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"meta": {"result_count": 0}})
+
+    async def run():
+        client = XClient("unused")
+        await client._client.aclose()
+        client._client = httpx.AsyncClient(base_url="https://api.x.com/2", transport=httpx.MockTransport(handler))
+        await client.search_replies("500", start_time=1764528000, end_time=1764528060)
+        await client.search_replies("500", end_time=1764528060)
+        await client.close()
+
+    asyncio.run(run())
+    # The whole thread (every reply), in the given window.
+    assert seen[0]["query"] == "conversation_id:500 is:reply"
+    assert seen[0]["start_time"] == "2025-11-30T18:40:00Z" and seen[0]["end_time"] == "2025-11-30T18:41:00Z"
+    assert "start_time" not in seen[1] and "since_id" not in seen[1]
+
+
+def test_raid_update_setting(monkeypatch):
+    from raidbot.config import load_config
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x" * 10)  # placeholder, not a token
+    monkeypatch.delenv("RAID_UPDATE_HOURS", raising=False)
+    assert load_config().raid_update_interval == 4 * 3600
+    monkeypatch.setenv("RAID_UPDATE_HOURS", "3")
+    assert load_config().raid_update_interval == 3 * 3600
+    monkeypatch.setenv("RAID_UPDATE_HOURS", "0")
+    assert load_config().raid_update_interval == 0

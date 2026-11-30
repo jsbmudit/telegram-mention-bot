@@ -21,7 +21,8 @@ from .h_members import (
     removeuser_cmd, track_message, welcome_cmd,
 )
 from .h_raid import (
-    TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, raidall_cmd, tracking_job,
+    TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, post_raid_update, raidall_cmd,
+    tracking_job,
 )
 from .h_register import build_register_handler, me_cmd, register_in_group
 from .h_reports import help_cmd, leaderboard_cmd, raidcsv_cmd, weekly_job
@@ -96,6 +97,8 @@ async def housekeeping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     for raid in db.active_raids():
         if raid["ends_at"] <= now:
             await end_raid(context, raid, "12 hours passed")
+        else:
+            await post_raid_update(context, raid, now)
     for lock in db.active_locks():
         if lock["ends_at"] <= now:
             await finish_lock(context, lock, "time ran out")
