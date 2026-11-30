@@ -1282,3 +1282,60 @@ async def _busy_thread_never_loses_replies(tmp_path):
     finally:
         h_raid.time = time
     await h.app.shutdown()
+
+
+def test_final_check_failure_still_credits_and_same_second_overflow(tmp_path):
+    asyncio.run(_final_check_failure_still_credits(tmp_path))
+
+
+async def _final_check_failure_still_credits(tmp_path):
+    from raidbot.xapi import XRateLimited
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    for i in range(6):
+        uid = 200 + i
+        db.upsert_user_profile(uid, f"f{i}", f"F{i}")
+        db.upsert_member(chat_id, uid, f"f{i}", f"F{i}")
+        db.register_user(uid, f"f{i}", f"F{i}", f"fx{i}", str(6000 + i), wallet(30 + i))
+    base = int(time.time()) - 3600
+    x.replies = [Reply(str(8000 + i), str(6000 + i), None, base + i * 60) for i in range(6)]
+    x.cap, x.honor_end = 3, True
+
+    # The final check (at /endraid) gets the newest 3, then X fails on the next fetch.
+    real = x.thread_replies
+    calls = []
+
+    async def fails_second_time(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise XRateLimited(time.time() + 60)
+        return await real(*args, **kwargs)
+
+    x.thread_replies = fails_second_time
+    try:
+        await h.send(ADMIN, "/endraid")
+    finally:
+        x.thread_replies = real
+    # The 3 replies fetched before the failure were credited, not thrown away with the saved replies.
+    assert db.get_raid(raid["id"])["status"] == "ended"
+    assert db.engagement_count(raid["id"]) == 3 and db.raid_replies(raid["id"]) == []
+
+    # More replies in one second than X returns at once: only that second's extras are skipped,
+    # older replies are still fetched.
+    db.set_group(chat_id, "last_tag_at", 0)
+    await h.send(ADMIN, "@raidall https://x.com/Burnt/status/1861234567890666666")
+    raid2 = db.latest_raid(chat_id)
+    same = base + 1000
+    x.replies = [Reply(str(8100 + i), str(6000 + i), None, same) for i in range(5)] + \
+                [Reply("8199", "6005", None, base)]
+    db.update_raid(raid2["id"], last_checked_at=0)
+    for _ in range(3):
+        db.update_raid(raid2["id"], last_checked_at=0)
+        await tracking_job(h.ctx)
+    ids = {r["tweet_id"] for r in db.raid_replies(raid2["id"])}
+    assert "8199" in ids and len(ids) >= 4  # the older reply arrived; at most 2 same-second extras skipped
+    await h.app.shutdown()

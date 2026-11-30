@@ -87,8 +87,9 @@ The copy is made with SQLite's own backup feature, so it's complete and consiste
 
 X bills per post returned ($0.005 per post read at the time of writing), not per check. During a raid the
 bot fetches every reply under the post, so a raid costs about $0.005 times the number of replies the post
-gets (spam included), for example about $1 for 200 replies. Each check overlaps the last one by 30 seconds
-so no late reply is missed, which can add a little on busy raids. A `/register`
+gets (spam included), for example about $1 for 200 replies. Each check also re-reads the last 30 seconds
+of the previous one, so a reply X shows late isn't missed. On a raid where replies keep coming in, that adds
+up to about half again, so roughly $1.50 instead of $1. A `/register`
 costs one profile read ($0.01). An X feed costs $0.005 per new post. Check the X Developer Console
 after the first real raid to confirm.
 

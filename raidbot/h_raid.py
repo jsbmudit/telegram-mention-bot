@@ -323,6 +323,9 @@ async def _fetch_step(x, db, raid_id: int, conv: str, end: int) -> bool:
         return True
     start = None if s is None else s - SEARCH_OVERLAP
     stop = gap if gap is not None else end
+    if start is not None and stop <= start:  # nothing left in the gap
+        db.update_raid(raid_id, searched_until=done, gap_end=None, done_until=None)
+        return done >= end
     found, complete = await x.thread_replies(conv, start_time=start, end_time=stop)
     db.add_raid_replies(raid_id, found)
     if not complete and found:
@@ -330,7 +333,11 @@ async def _fetch_step(x, db, raid_id: int, conv: str, end: int) -> bool:
         if gap is None or new_gap < gap:
             db.update_raid(raid_id, gap_end=new_gap, done_until=done if gap is not None else end)
             return False
-        log.warning("Raid #%s: more replies in one second than X returns at once; moving on.", raid["raid_no"])
+        # More replies in one second than X returns at once (practically impossible):
+        # skip only the rest of that second and carry on with the older ones.
+        log.warning("Raid #%s: more replies in one second than X returns at once.", raid["raid_no"])
+        db.update_raid(raid_id, gap_end=gap - 1)
+        return False
     if gap is not None:  # the gap is filled: everything up to done_until is fetched
         db.update_raid(raid_id, searched_until=done, gap_end=None, done_until=None)
         return done >= end
@@ -352,13 +359,24 @@ async def _fetch_and_credit(context: ContextTypes.DEFAULT_TYPE, x, db, raid, con
     still gets credit for an earlier comment, without fetching anything again.
     """
     end = int(time.time()) - (FINAL_SEARCH_END_LAG if final else SEARCH_END_LAG)
-    for _ in range(FINAL_CATCH_UP_ROUNDS if final else CATCH_UP_ROUNDS):
-        if await _fetch_step(x, db, raid["id"], conv, end):
-            break
-    saved = [Reply(r["tweet_id"], r["author_id"], None, r["created_at"]) for r in db.raid_replies(raid["id"])]
-    new = core.record_replies(db, raid, saved)
+    try:
+        caught_up = False
+        for _ in range(FINAL_CATCH_UP_ROUNDS if final else CATCH_UP_ROUNDS):
+            if await _fetch_step(x, db, raid["id"], conv, end):
+                caught_up = True
+                break
+        if final and not caught_up:
+            log.warning("Raid #%s: the final check couldn't fetch every reply in time.", raid["raid_no"])
+    finally:
+        # Credit from everything saved, even if a fetch above failed partway.
+        new = credit_saved_replies(db, raid)
     db.update_raid(raid["id"], last_checked_at=time.time())
     return new
+
+
+def credit_saved_replies(db, raid) -> int:
+    saved = [Reply(r["tweet_id"], r["author_id"], None, r["created_at"]) for r in db.raid_replies(raid["id"])]
+    return core.record_replies(db, raid, saved)
 
 
 async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid, final: bool = False) -> None:
@@ -467,7 +485,8 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
             log.warning("Final check for raid #%s failed: %s", raid["raid_no"], e)
     if not db.finish_raid(raid["id"], reason):
         return
-    db.clear_raid_replies(raid["id"])  # only needed while the raid runs; members are already credited
+    credit_saved_replies(db, raid)  # in case the final check failed before crediting
+    db.clear_raid_replies(raid["id"])  # only needed while the raid runs
     lock = db.lock_for_raid(raid["id"])
     if lock:
         from .h_lock import finish_lock
