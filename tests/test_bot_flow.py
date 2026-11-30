@@ -136,14 +136,18 @@ class FakeX:
         return tweet_id, PostAuthor(name="Andyyy", username="andyyy")
 
     async def search_replies(self, conversation_id, since_id=None, authors=None):
-        """Like X: with authors, only replies from those accounts come back."""
+        """Like X: with authors, only replies from those accounts newer than since_id come back."""
         self.searches = getattr(self, "searches", []) + [list(authors) if authors is not None else None]
+        self.search_since = getattr(self, "search_since", []) + [since_id]
         if authors is None:
             return list(self.replies), None
         wanted = {a.lower() for a in authors}
         ids = {self.users[a][0] for a in wanted if a in self.users}
-        return [r for r in self.replies
-                if r.author_id in ids or (r.author_username or "").lower() in wanted], None
+        found = [r for r in self.replies
+                 if (r.author_id in ids or (r.author_username or "").lower() in wanted)
+                 and (since_id is None or int(r.tweet_id) > int(since_id))]
+        self.returned = getattr(self, "returned", 0) + len(found)  # what X would bill for
+        return found, (max((r.tweet_id for r in found), key=int) if found else None)
 
     async def close(self):
         pass
@@ -920,4 +924,56 @@ async def _lock_notice_updates_live(tmp_path):
     tg.clear()
     await h.send(ADMIN, "/raidunlock")
     assert notice_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    await h.app.shutdown()
+
+
+def test_member_reply_search_never_bills_twice(tmp_path):
+    asyncio.run(_member_reply_search_never_bills_twice(tmp_path))
+
+
+async def _member_reply_search_never_bills_twice(tmp_path):
+    h = Harness(tmp_path)
+    db, x = h.db, h.x
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.send(BOB, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+    t0 = raid["started_at"]
+
+    async def check():
+        db.update_raid(raid["id"], last_checked_at=0)
+        x.searches, x.search_since, x.returned = [], [], 0
+        await tracking_job(h.ctx)
+
+    # Someone else now uses the X name Alice registered (she renamed). Their reply comes back
+    # because it matches the name, but it can't be credited to Alice.
+    x.replies = [Reply("9300", "999", "AliceX", t0 + 5)]
+    await check()
+    assert x.searches == [["AliceX"]] and x.search_since == [None] and x.returned == 1
+    assert db.engagement_count(raid["id"]) == 0 and db.get_raid(raid["id"])["since_id"] == "9300"
+    # Next minute: only newer replies are asked for, so it isn't fetched (or billed) again.
+    await check()
+    assert x.search_since == ["9300"] and x.returned == 0
+
+    # Bob commented before registering (his reply is older than the 9300 marker).
+    # Once he registers, the whole thread is searched for him once, and it counts.
+    x.replies.append(Reply("9100", "222", None, t0 + 3))
+    await h.register(BOB, "bobx", wallet(2))
+    await check()
+    assert sorted(zip(map(tuple, x.searches), x.search_since)) == [(("AliceX",), "9300"), (("BobX",), None)]
+    assert db.engagement_count(raid["id"]) == 1 and x.returned == 1
+    # Bob is counted now, so he's not searched for again.
+    await check()
+    assert x.searches == [["AliceX"]] and x.returned == 0
+
+    # After a restart the bot doesn't remember who it searched for: one full search, then back to normal.
+    h.app.bot_data["raid_watched"].clear()
+    await check()
+    assert x.search_since == [None]
+    await check()
+    assert x.search_since == ["9300"] and x.returned == 0
     await h.app.shutdown()

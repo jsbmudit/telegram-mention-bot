@@ -307,12 +307,27 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
     # Only registered members who haven't been counted yet are searched for, so X
-    # never returns (or bills for) anyone else's replies. No since_id: anything those
-    # members posted is new to us, including replies from before they registered.
+    # never returns (or bills for) anyone else's replies.
+    # Members already searched for: only replies newer than last time (since_id),
+    # so nothing is fetched or billed twice. Members new to this raid (just registered,
+    # or after a restart): the whole thread once, so earlier replies still count.
     handles = core.handles_to_watch(db, raid)
-    replies = (await x.search_replies(conv, authors=handles))[0] if handles else []
+    watched = context.bot_data.setdefault("raid_watched", {}).setdefault(raid["id"], set())
+    known = [h for h in handles if h.lower() in watched]
+    fresh = [h for h in handles if h.lower() not in watched]
+    replies, newest_ids = [], [raid["since_id"]]
+    for group, since in ((known, raid["since_id"]), (fresh, None)):
+        if group:
+            found, newest = await x.search_replies(conv, since_id=since, authors=group)
+            replies += found
+            newest_ids.append(newest)
     new = core.record_replies(db, raid, replies)
-    db.update_raid(raid["id"], last_checked_at=time.time())
+    watched.update(h.lower() for h in fresh)
+    fields = {"last_checked_at": time.time()}
+    newest_ids = [int(n) for n in newest_ids if n]
+    if newest_ids:
+        fields["since_id"] = str(max(newest_ids))
+    db.update_raid(raid["id"], **fields)
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
