@@ -1079,12 +1079,18 @@ async def _raid_updates_and_unlock_message(tmp_path):
     await housekeeping_job(h.ctx)
     assert updates() == []
 
+    unlock_id = db.lock_summaries_for_raid(raid["id"])[0]["summary_message_id"]
+    assert unlock_id
+
     # At 4 hours: one update, as a reply to the raid's pinned message, with the link and count. No tags.
+    # It also removes the earlier "Chat unlocked" message, so only one "still ongoing" message shows.
     age(4.01)
     tg.clear()
     await housekeeping_job(h.ctx)
     first = updates()
     assert len(first) == 1
+    assert unlock_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    assert db.lock_summaries_for_raid(raid["id"]) == []
     text = first[0]["text"]
     assert f"Raid #1 · 8h left" in text and POST in text
     assert "1 of 1 registered members have commented so far" in text
@@ -1100,10 +1106,18 @@ async def _raid_updates_and_unlock_message(tmp_path):
     await housekeeping_job(h.ctx)
     assert updates() == []
 
-    # At 8 hours: a new update, and the 4-hour one is deleted.
+    # A lock that ends after the 4-hour update: its unlock message stays until the next update.
+    await h.send(ADMIN, "/raidlock 5 30m")
+    db.conn.execute("UPDATE locks SET started_at = started_at - 1860, ends_at = ends_at - 1860 WHERE active = 1")
+    db.conn.commit()
+    await housekeeping_job(h.ctx)
+    second_unlock = db.lock_summaries_for_raid(raid["id"])[0]["summary_message_id"]
+
+    # At 8 hours: a new update, and the 4-hour one and that unlock message are deleted.
     age(8.01)
     tg.clear()
     await housekeeping_job(h.ctx)
+    assert second_unlock in [int(p["message_id"]) for p in tg.of("deleteMessage")]
     assert len(updates()) == 1 and "4h left" in updates()[0]["text"]
     assert first_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
     second_id = db.get_raid(raid["id"])["update_message_id"]

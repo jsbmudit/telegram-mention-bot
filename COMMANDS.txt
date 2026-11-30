@@ -259,12 +259,13 @@ AUTOMATIC THINGS
 - Raid summary when a raid ends: how many commented, the fastest, and who missed it.
 - "CHAT UNLOCKED / RAID STILL ONGOING" when a lock ends while the raid runs:
   the link, how many have commented so far, why it unlocked and how long the
-  raid still runs. It stays until the raid ends, then the final summary
-  replaces it.
+  raid still runs. It stays until the next 4-hour update or the end of the
+  raid, whichever comes first.
 - "RAID STILL ONGOING" every 4 hours while a raid runs: the link, time left
   and how many have commented so far. No tags. It replies to the raid message
   the bot posted (on a raid started from someone's own message, it's posted on
   its own so they aren't notified every time).
-  Each one replaces the previous one, and the final summary removes the last.
+  Each one replaces the previous one and any "CHAT UNLOCKED" message, so only
+  one "still ongoing" message shows. The final summary removes the last.
 - Welcome message for new members, with a Register button.
 - New members are added to the tag list automatically, and people who leave are removed.

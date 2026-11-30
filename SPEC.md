@@ -124,7 +124,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - While a raid runs, every 4 hours (`RAID_UPDATE_HOURS`, 0 turns it off) the bot posts "RAID STILL ONGOING"
   with the link, the time left and how many have commented so far. It tags nobody. It's a reply to the raid's
   message when the bot posted that message; on a raid started from someone's own message it's posted on its own,
-  so that person isn't notified every time. Each update replaces the previous one. None is posted at the very end. If the bot was offline
+  so that person isn't notified every time. Each update replaces the previous one and removes any earlier "Chat unlocked" message of the raid, so only one "still ongoing" message shows. None is posted at the very end. If the bot was offline
   through several update times, it posts just one when it's back.
 - When the raid ends, the final summary is posted: how many commented, the fastest commenters and who missed
   it. The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
