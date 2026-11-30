@@ -135,8 +135,15 @@ class FakeX:
         self.post_info_calls = getattr(self, "post_info_calls", 0) + 1
         return tweet_id, PostAuthor(name="Andyyy", username="andyyy")
 
-    async def search_replies(self, conversation_id, since_id=None):
-        return list(self.replies), None
+    async def search_replies(self, conversation_id, since_id=None, authors=None):
+        """Like X: with authors, only replies from those accounts come back."""
+        self.searches = getattr(self, "searches", []) + [list(authors) if authors is not None else None]
+        if authors is None:
+            return list(self.replies), None
+        wanted = {a.lower() for a in authors}
+        ids = {self.users[a][0] for a in wanted if a in self.users}
+        return [r for r in self.replies
+                if r.author_id in ids or (r.author_username or "").lower() in wanted], None
 
     async def close(self):
         pass
@@ -879,10 +886,14 @@ async def _lock_notice_updates_live(tmp_path):
     notice_id = db.active_lock(chat_id)["message_id"]
 
     # A registered member comments: the same message is edited with the new count.
-    h.x.replies = [Reply("9201", "111", None, raid["started_at"] + 30)]
+    # An outsider's spam reply is never even returned, because only members are searched for.
+    h.x.replies = [Reply("9201", "111", None, raid["started_at"] + 30),
+                   Reply("9202", "666", "spambot", raid["started_at"] + 31)]
+    h.x.searches = []
     db.update_raid(raid["id"], last_checked_at=0)
     tg.clear()
     await tracking_job(h.ctx)
+    assert h.x.searches == [["AliceX"]]
     edits = tg.of("editMessageText")
     assert len(edits) == 1 and int(edits[0]["message_id"]) == notice_id
     assert "Commented so far: <b>1 of 3</b>" in edits[0]["text"] and "🟩🟩🟩⬜" in edits[0]["text"]
@@ -892,6 +903,11 @@ async def _lock_notice_updates_live(tmp_path):
     tg.clear()
     await housekeeping_job(h.ctx)
     assert tg.of("editMessageText") == []
+
+    # Alice is counted and nobody else is registered, so the next check doesn't ask X for anything.
+    db.update_raid(raid["id"], last_checked_at=0)
+    await tracking_job(h.ctx)
+    assert h.x.searches == [["AliceX"]]
 
     # As time passes, the time left is kept current.
     db.conn.execute("UPDATE locks SET ends_at = ? WHERE active = 1", (time.time() + 90,))

@@ -81,6 +81,27 @@ class Post:
     kind: str = "post"  # post, reply, repost or quote
 
 
+SEARCH_QUERY_LIMIT = 512  # X's longest recent-search query on self-serve plans
+
+
+def author_queries(conversation_id: str, handles: list[str], limit: int = SEARCH_QUERY_LIMIT) -> list[str]:
+    """Search queries for replies in a thread from these accounts only, each within X's length limit.
+
+    Example: 'conversation_id:123 is:reply (from:alice OR from:bob)'.
+    """
+    head, tail = f"conversation_id:{conversation_id} is:reply (", ")"
+    queries, batch = [], []
+    for handle in handles:
+        candidate = batch + [f"from:{handle}"]
+        if batch and len(head + " OR ".join(candidate) + tail) > limit:
+            queries.append(head + " OR ".join(batch) + tail)
+            candidate = [f"from:{handle}"]
+        batch = candidate
+    if batch:
+        queries.append(head + " OR ".join(batch) + tail)
+    return queries
+
+
 class XClient:
     def __init__(self, bearer_token: str, base_url: str = "https://api.x.com/2"):
         self._client = httpx.AsyncClient(
@@ -197,16 +218,31 @@ class XClient:
         return tweet.get("conversation_id")
 
     async def search_replies(self, conversation_id: str, since_id: str | None = None,
-                             max_pages: int = 10) -> tuple[list[Reply], str | None]:
-        """All replies in the post's thread newer than since_id.
+                             max_pages: int = 10, authors: list[str] | None = None,
+                             ) -> tuple[list[Reply], str | None]:
+        """Replies in the post's thread. Returns (replies, newest_id).
 
-        Returns (replies, newest_id). Uses recent search, which covers 7 days,
+        With authors, only replies from those X accounts are fetched, so X only
+        bills for those posts and spam is never read. Without, every reply newer
+        than since_id is fetched. Uses recent search, which covers 7 days,
         plenty for a 12 hour raid.
         """
+        if authors is None:
+            return await self._search(f"conversation_id:{conversation_id} is:reply", since_id, max_pages)
+        replies: list[Reply] = []
+        newest_id = None
+        for query in author_queries(conversation_id, authors):
+            found, newest = await self._search(query, since_id, max_pages)
+            replies += found
+            if newest and (newest_id is None or int(newest) > int(newest_id)):
+                newest_id = newest
+        return replies, newest_id
+
+    async def _search(self, query: str, since_id: str | None, max_pages: int) -> tuple[list[Reply], str | None]:
         # No author profiles are requested: X may bill each profile as a user
         # read. Replies are matched to members by X account ID instead.
         params = {
-            "query": f"conversation_id:{conversation_id} is:reply",
+            "query": query,
             "max_results": 100,
             "tweet.fields": "author_id,created_at,conversation_id",
         }

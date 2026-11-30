@@ -3,6 +3,7 @@ summaries, leaderboard and CSV files. Kept apart from Telegram so it can be test
 
 import csv
 import io
+import re
 import time
 from datetime import timedelta
 
@@ -35,6 +36,25 @@ def build_tag_messages(db: Database, chat_id: int, batch_size: int = 5,
 
 
 # ---------------------------------------------------------------- tracking
+
+_X_HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,15}")
+
+
+def handles_to_watch(db: Database, raid) -> list[str]:
+    """X handles of the group's registered members who haven't commented on this raid yet.
+
+    Only their replies are fetched from X. Someone already counted is left out,
+    so each check gets cheaper as the raid goes on.
+    """
+    done = {e["user_id"] for e in db.engagements(raid["id"])}
+    handles = {}
+    for m in db.list_members(raid["chat_id"]):
+        h = m["x_handle"]
+        if m["registered"] and m["user_id"] is not None and m["user_id"] not in done \
+                and h and _X_HANDLE_RE.fullmatch(h):
+            handles.setdefault(h.lower(), h)
+    return sorted(handles.values(), key=str.lower)
+
 
 def record_replies(db: Database, raid, replies: list[Reply]) -> int:
     """Credit replies to registered members of the raid's group. Returns new count."""

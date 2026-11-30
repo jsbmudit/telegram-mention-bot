@@ -57,7 +57,10 @@ FOR ADMINS: TAGGING AND RAIDS
       2. the message you're replying to
       3. the last X link you posted in the group (within 24 hours)
     A raid lasts 12 hours. While it runs, the bot checks the post's replies
-    every minute and counts comments from registered members only.
+    every minute and counts comments from registered members only. It only
+    asks X for registered members' replies, so spam replies are never read
+    or paid for.
+    If you change your X username, run /register again with the new one.
     @allraid, /raidall and /allraid do the same thing.
 
 @raidall as a reply (raid your own message)

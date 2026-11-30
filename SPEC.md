@@ -83,10 +83,19 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 ## 5. Tracking (X API)
 
-- While a raid is live, the bot checks the post's replies every minute (`TRACK_INTERVAL_MINUTES`, also every minute while the chat is locked, `LOCK_CHECK_INTERVAL_MINUTES`). X bills per post returned, and each reply is fetched only once, so frequent checks shouldn't add cost. Confirm this on the X Developer Console after the first real raid.
+- While a raid is live, the bot checks the post's replies every minute (`TRACK_INTERVAL_MINUTES`, also every minute while the chat is locked, `LOCK_CHECK_INTERVAL_MINUTES`).
+- It only asks X for replies from the group's registered members who haven't been counted for that raid yet
+  (`conversation_id:<post> is:reply (from:alice OR from:bob ...)`). Spam and outsiders' replies are never
+  fetched or paid for. Members are split over several searches to stay within X's 512 character query limit.
+  Once someone is counted they're left out, so checks get cheaper as the raid goes on, and with nobody left
+  to look for, no search is made at all.
+- X bills per post returned, not per search, so the extra searches don't add cost. A member who registers
+  mid-raid still gets credit for a reply they made before registering.
+- Members are searched by the X username they registered. If someone changes their X username, they need to
+  run `/register` again with the new one, or their replies won't be found.
 - Replies are matched to members by X account ID only; the search doesn't ask X for author profiles, which may be billed as user reads. Members who registered before the X key was set get their ID looked up once.
 - The post author's name for `{xname}` comes from X's free embed service first; the paid API is only used if that fails.
-- Only registered members count. Replies from outsiders are ignored.
+- Only registered members count.
 - Any reply in the post's thread counts, but only one per person. The time of their first reply is used.
 - Each person's response time is saved, for example "2m 14s after the raid started".
 

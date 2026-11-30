@@ -306,12 +306,13 @@ async def poll_raid(context: ContextTypes.DEFAULT_TYPE, raid) -> None:
             conv = raid["tweet_id"]
         db.update_raid(raid["id"], conversation_id=conv)
     await resolve_x_ids(context, raid["chat_id"])
-    replies, newest = await x.search_replies(conv, raid["since_id"])
+    # Only registered members who haven't been counted yet are searched for, so X
+    # never returns (or bills for) anyone else's replies. No since_id: anything those
+    # members posted is new to us, including replies from before they registered.
+    handles = core.handles_to_watch(db, raid)
+    replies = (await x.search_replies(conv, authors=handles))[0] if handles else []
     new = core.record_replies(db, raid, replies)
-    fields = {"last_checked_at": time.time()}
-    if newest:
-        fields["since_id"] = newest
-    db.update_raid(raid["id"], **fields)
+    db.update_raid(raid["id"], last_checked_at=time.time())
     if new:
         log.info("Raid #%s in chat %s: %s new member comments", raid["raid_no"], raid["chat_id"], new)
 
