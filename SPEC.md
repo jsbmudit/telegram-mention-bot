@@ -126,8 +126,8 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   message when the bot posted that message; on a raid started from someone's own message it's posted on its own,
   so that person isn't notified every time. Each update replaces the previous one and removes any earlier "Chat unlocked" message of the raid, so only one "still ongoing" message shows. None is posted at the very end. If the bot was offline
   through several update times, it posts just one when it's back.
-- When the raid ends, the final summary is posted: how many commented, the fastest commenters and who missed
-  it. The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
+- When the raid ends, the final summary is posted: how many commented, the fastest commenters, and how many
+  registered members missed it (just the number: nobody is named in public for missing a raid). The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
   They're deleted even if the final summary couldn't be posted, since the raid is over either way.
 - Telegram doesn't let bots change text size, so headings use bold capitals and emoji to stand out.
 - Names in summaries and leaderboards are written without @, so they don't ping people again.

@@ -185,3 +185,22 @@ def test_raid_replies_are_saved_once_in_time_order(tmp_path):
     assert [r["tweet_id"] for r in rows] == ["1", "2"] and rows[0]["author_id"] == "222"
     other = db.create_raid(CHAT, "501", "https://x.com/p/status/501", 1, 3600, 11)
     assert db.raid_replies(other["id"]) == []  # kept per raid
+
+
+def test_final_summary_shows_missed_as_a_number_only(tmp_path):
+    db = setup_db(tmp_path)
+    for i, name in ((1, "alice"), (2, "bob"), (3, "carol"), (4, "dave")):
+        db.upsert_user_profile(i, name, name.title())
+        db.upsert_member(CHAT, i, name, name.title())
+        db.register_user(i, name, name.title(), f"{name}x", str(100 + i), wallet(i))
+    db.upsert_member(CHAT, 9, "eve", "Eve")  # not registered
+    raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
+    db.add_engagement(raid["id"], 1, "a1", "https://x.com/alicex/status/a1", raid["started_at"] + 60)
+    text = core.raid_summary_html(db, raid, "Raid #1 is over", tracking_on=True)
+    assert "Commented: 1 of 4 registered members" in text
+    assert "<b>Missed:</b> 3 registered members" in text
+    assert not any(n in text for n in ("bob", "carol", "dave", "Bob", "Carol", "Dave"))  # nobody named
+    assert "alice" in text  # the fastest are still celebrated
+    db.add_engagement(raid["id"], 2, "b1", "u", raid["started_at"] + 90)
+    db.add_engagement(raid["id"], 3, "c1", "u", raid["started_at"] + 99)
+    assert "<b>Missed:</b> 1 registered member\n" in core.raid_summary_html(db, raid, "T", True) + "\n"
