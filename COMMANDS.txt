@@ -40,7 +40,7 @@ FOR ADMINS: TAGGING AND RAIDS
     Tags everyone in the group, 5 people per message.
     Registered members are tagged first. Unregistered members are tagged after,
     with a reminder to /register.
-    Can be used once every 15 minutes (shared with @raidall).
+    No cooldown: it can be used as often as needed.
     The tag messages delete themselves after 4 hours.
     /all does the same thing.
 
@@ -235,7 +235,7 @@ KEEPING THE CHAT CLEAN
   If you wrote a real message around them ("@all gm fam, call in 10"), your
   message stays.
 - Anything only an admin needs is sent to that admin in a private chat, not the
-  group: confirmations (like "X feed on"), errors, usage hints, cooldown notes,
+  group: confirmations (like "X feed on"), errors, usage hints,
   /feeds, /templates, /members, template previews, the /settemplate and
   /setgreet setup, the /endraid buttons, and problems posting or pinning a raid.
   Each one starts with the group's name, so you know which group it's about.
@@ -260,13 +260,14 @@ AUTOMATIC THINGS
   missed it (just a number, nobody is named).
 - "CHAT UNLOCKED / RAID STILL ONGOING" when a lock ends while the raid runs:
   the link, how many have commented so far, why it unlocked and how long the
-  raid still runs. It stays until the next 4-hour update or the end of the
-  raid, whichever comes first.
+  raid still runs. The count and time left update live. It stays until the
+  next 4-hour update or the end of the raid, whichever comes first.
 - "RAID STILL ONGOING" every 4 hours while a raid runs: the link, time left
   and how many have commented so far. No tags. It replies to the raid message
   the bot posted (on a raid started from someone's own message, it's posted on
   its own so they aren't notified every time).
   Each one replaces the previous one and any "CHAT UNLOCKED" message, so only
-  one "still ongoing" message shows. The final summary removes the last.
+  one "still ongoing" message shows. The count and time left update live
+  until the next one. The final summary removes the last.
 - Welcome message for new members, with a Register button.
 - New members are added to the tag list automatically, and people who leave are removed.

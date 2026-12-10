@@ -73,6 +73,9 @@ class FakeTelegram(BaseRequest):
                 content = f[1] if isinstance(f, tuple) else f
                 self.files.append(content)
         self.calls.append((name, params))
+        if name == "editMessageText" and getattr(self, "fail_edit", False):
+            return 400, json.dumps({"ok": False, "error_code": 400,
+                                    "description": "Bad Request: message to edit not found"}).encode()
         if name.startswith("send") and int(params.get("chat_id", 0) or 0) in self.blocked:
             return 403, json.dumps({"ok": False, "error_code": 403,
                                     "description": "Forbidden: bot can't initiate conversation with a user"}).encode()
@@ -294,10 +297,12 @@ async def _full_raid_flow(tmp_path):
     tag_deletes = db.due_deletes(time.time() + 4 * 3600 + 5)
     assert len([d for d in tag_deletes if d["kind"] == "tag"]) == 3
 
-    # 6. Cooldown, edited messages and non-admins don't trigger tagging.
+    # 6. No cooldown: @all right after @raidall tags everyone again.
+    # Edited messages and non-admins don't trigger tagging.
     tg.clear()
     await h.send(ADMIN, "@all")
-    assert any("cooldown" in t for t in tg.texts())
+    assert not any("cooldown" in t for t in tg.texts())
+    assert any("@alice" in t for t in tg.texts())
     tg.clear()
     await h.send(ADMIN, "@all", edited=True)
     await h.send(STRANGER, "@all")
@@ -1136,6 +1141,91 @@ async def _raid_updates_and_unlock_message(tmp_path):
     assert len(final) == 1 and "Fastest" in final[0]
     assert second_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
     assert db.get_raid(raid["id"])["update_message_id"] is None
+    await h.app.shutdown()
+
+
+def test_ongoing_messages_update_live(tmp_path):
+    asyncio.run(_ongoing_messages_update_live(tmp_path))
+
+
+async def _ongoing_messages_update_live(tmp_path):
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.register(BOB, "bobx", wallet(2))
+    await h.send(ADMIN, f"@raidall {POST}")
+    raid = db.latest_raid(chat_id)
+
+    # Alice's comment opens the lock: "CHAT UNLOCKED / RAID STILL ONGOING" with 1 of 2.
+    await h.send(ADMIN, "/raidlock 1 30m")
+    h.x.replies = [Reply("9301", "111", None, raid["started_at"] + 30)]
+    db.update_raid(raid["id"], last_checked_at=0)
+    tg.clear()
+    await tracking_job(h.ctx)
+    unlock = next(p for p in tg.of("sendMessage") if "CHAT UNLOCKED" in p["text"])
+    assert "1 of 2 registered members have commented so far" in unlock["text"]
+    unlock_id = db.lock_summaries_for_raid(raid["id"])[0]["summary_message_id"]
+
+    # Nothing changed: no edit.
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert tg.of("editMessageText") == []
+
+    # Bob comments: the same message is edited with the new count, and the reason stays.
+    # (A minute passes: the next check's window starts a little earlier.)
+    h.x.replies.append(Reply("9302", "222", None, time.time() - 60))
+    db.update_raid(raid["id"], last_checked_at=0, searched_until=int(time.time()) - 90)
+    tg.clear()
+    await tracking_job(h.ctx)
+    edits = tg.of("editMessageText")
+    assert len(edits) == 1 and int(edits[0]["message_id"]) == unlock_id
+    assert "2 of 2 registered members have commented so far" in edits[0]["text"]
+    assert "🎯 Target hit: 1 member commented!" in edits[0]["text"]
+    assert not any("CHAT UNLOCKED" in t for t in tg.texts())  # no new message
+
+    # Time passes: the time left is kept current too.
+    db.conn.execute("UPDATE raids SET ends_at = ? WHERE id = ?", (time.time() + 3 * 3600 + 90, raid["id"]))
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    edits = tg.of("editMessageText")
+    assert len(edits) == 1 and "the raid runs for another 3h 2m" in edits[0]["text"]
+
+    # The 4-hour update replaces it and is itself kept current until the next one.
+    started = time.time() - 4.01 * 3600
+    db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                    (started, started + 12 * 3600, raid["id"]))
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert unlock_id in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    assert tg.of("editMessageText") == []  # just posted, nothing to change yet
+    update_id = db.get_raid(raid["id"])["update_message_id"]
+    db.conn.execute("UPDATE raids SET ends_at = ends_at - 600 WHERE id = ?", (raid["id"],))
+    db.conn.commit()
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    edits = tg.of("editMessageText")
+    assert len(edits) == 1 and int(edits[0]["message_id"]) == update_id
+    assert "Raid #1 · 7h 50m left" in edits[0]["text"] and "2 of 2 registered" in edits[0]["text"]
+
+    # Someone deleted the update by hand: it's forgotten, not retried every minute.
+    tg.fail_edit = True
+    db.conn.execute("UPDATE raids SET ends_at = ends_at - 600 WHERE id = ?", (raid["id"],))
+    db.conn.commit()
+    await housekeeping_job(h.ctx)
+    assert db.get_raid(raid["id"])["update_message_id"] is None
+    tg.fail_edit = False
+
+    # After the raid ends nothing is edited any more.
+    await h.send(ADMIN, "/endraid")
+    tg.clear()
+    await housekeeping_job(h.ctx)
+    assert tg.of("editMessageText") == []
     await h.app.shutdown()
 
 
