@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 W, H = 500, 620
 R = 222                       # wheel radius
@@ -66,23 +66,30 @@ def scatter(owners: list, rng: random.Random) -> list[int]:
     return order
 
 
-def _draw_wheel(labels: list[str], colors: list[tuple]) -> Image.Image:
-    """The wheel at rest: slice 0 starts at 12 o'clock, going clockwise."""
+def _draw_wheel(labels: list[str], colors: list[tuple], with_names: bool = True) -> Image.Image:
+    """The wheel at rest: slice 0 starts at 12 o'clock, going clockwise.
+
+    Names can't be read on a spinning wheel and make the video heavy and grainy, so the
+    spinning wheel is drawn with colours only and the names appear when it stops."""
     size = 2 * R + 4
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
     n = len(labels)
     step = 360 / n
     c = size / 2
+    # Slices are drawn at 3x and scaled down, for smooth edges that don't flicker as the wheel turns.
+    big = Image.new("RGBA", (size * 3, size * 3), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(big)
     for i in range(n):
         a0 = -90 + i * step  # PIL angles: 0 is 3 o'clock, clockwise
+        box = [6, 6, size * 3 - 6, size * 3 - 6]
         if n == 1:
-            d.ellipse([2, 2, size - 2, size - 2], fill=colors[i])
+            bd.ellipse(box, fill=colors[i])
         else:
-            d.pieslice([2, 2, size - 2, size - 2], a0, a0 + step, fill=colors[i], outline=BG, width=1)
+            bd.pieslice(box, a0, a0 + step, fill=colors[i])
+    img = big.resize((size, size), Image.LANCZOS)
+    d = ImageDraw.Draw(img)
     fsize = max(9, min(18, int(2 * math.pi * R * 0.7 / n) - 2))
     f = _font(fsize)
-    for i, label in enumerate(labels):
+    for i, label in enumerate(labels if with_names else []):
         mid = -90 + (i + 0.5) * step
         text = short(label, 11)
         tw = int(d.textlength(text, font=f)) + 4
@@ -95,18 +102,21 @@ def _draw_wheel(labels: list[str], colors: list[tuple]) -> Image.Image:
         x = c + rr * math.cos(math.radians(mid)) - rot.width / 2
         y = c + rr * math.sin(math.radians(mid)) - rot.height / 2
         img.alpha_composite(rot, (int(x), int(y)))
-    d.ellipse([1, 1, size - 1, size - 1], outline=WHITE, width=4)
-    d.ellipse([c - 34, c - 34, c + 34, c + 34], fill=BG, outline=WHITE, width=3)
     return img
 
 
 def _frame(wheel: Image.Image, angle: float, title: str, line: str, color: tuple,
-           sub: str = "", winner: bool = False) -> Image.Image:
+           sub: str = "", winner: bool = False, blur: float = 0) -> Image.Image:
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     d.text((W / 2, 28), title, font=_font(24), fill=WHITE, anchor="mm")
     rotated = wheel.rotate(-angle, resample=Image.BICUBIC)  # positive angle turns it clockwise
+    if blur >= 0.5:  # a fast-spinning wheel looks blurred, like a real one
+        rotated = rotated.filter(ImageFilter.GaussianBlur(blur))
     img.paste(rotated, (CX - wheel.width // 2, CY - wheel.height // 2), rotated)
+    # The rim, hub and pointer don't spin, so they're drawn on top, always sharp.
+    d.ellipse([CX - R - 1, CY - R - 1, CX + R + 1, CY + R + 1], outline=WHITE, width=4)
+    d.ellipse([CX - 34, CY - 34, CX + 34, CY + 34], fill=BG, outline=WHITE, width=3)
     top = CY - R - 4
     d.polygon([(CX - 16, top - 22), (CX + 16, top - 22), (CX, top + 18)], fill=WHITE, outline=BG)
     d.text((CX, CY), "SPIN", font=_font(15), fill=WHITE, anchor="mm")
@@ -141,7 +151,9 @@ def _spin(spin: Spin):
     order = scatter(spin.owners, spin.rng)
     n = len(order)
     names, colors, owners = spin.names, spin.colors, spin.owners
-    wheel = _draw_wheel([names[owners[t]] for t in order], [colors[owners[t]] for t in order])
+    labels, slice_colors = [names[owners[t]] for t in order], [colors[owners[t]] for t in order]
+    spinning = _draw_wheel(labels, slice_colors, with_names=False)
+    stopped = _draw_wheel(labels, slice_colors)
     step = 360 / n
     slot = order.index(spin.win_ticket)
     target = -((slot + spin.rng.uniform(0.25, 0.75)) * step) % 360
@@ -150,15 +162,17 @@ def _spin(spin: Spin):
 
     winner = owners[spin.win_ticket]
     held = sum(1 for o in owners if o == winner)
-    final = _frame(wheel, total, spin.title, f"WINNER: {short(names[winner], 18)}", colors[winner],
+    final = _frame(stopped, total, spin.title, f"WINNER: {short(names[winner], 18)}", colors[winner],
                    f"{held} ticket{'' if held == 1 else 's'} out of {n}", winner=True)
 
     def frames():
         for k in range(SPIN_FRAMES + 1):
-            eased = 1 - (1 - k / SPIN_FRAMES) ** 3  # fast start, slow finish
-            angle = total * eased
+            t = k / SPIN_FRAMES
+            angle = total * (1 - (1 - t) ** 3)  # fast start, slow finish
+            speed = 3 * total * (1 - t) ** 2 / SPIN_FRAMES  # degrees per frame right now
             owner = owners[order[_under_pointer(n, angle)]]
-            yield _frame(wheel, angle, spin.title, short(names[owner], 18), colors[owner])
+            yield _frame(spinning, angle, spin.title, short(names[owner], 18), colors[owner],
+                         blur=min(3.0, speed / 12))
 
     return frames(), final
 
@@ -230,7 +244,7 @@ def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) 
         out = os.path.join(tmp, "draw.mp4")
         proc = subprocess.Popen(
             [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-             "-r", f"{1000 / FRAME_MS:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "34",
+             "-r", f"{1000 / FRAME_MS:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
@@ -259,3 +273,29 @@ def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) 
             raise VideoError(f"the video encoder failed: {err}")
         with open(out, "rb") as fh:
             return fh.read(), frames_written * FRAME_MS / 1000
+
+
+if __name__ == "__main__":
+    # A test run on the server: python -m raidbot.wheel
+    # Makes a sample 12-prize draw video (10 people, 99 tickets) and says how long it took.
+    import resource
+    import time
+
+    rng = random.Random(1)
+    people = {i: (f"member{i}", 7 + i % 8) for i in range(1, 11)}
+    pool = [uid for uid, (_, t) in people.items() for _ in range(t)]
+    names = {uid: name for uid, (name, _) in people.items()}
+    colors = {uid: PALETTE[uid % len(PALETTE)] for uid in people}
+    spins = []
+    for k in range(1, 13):
+        pick = rng.randrange(len(pool))
+        spins.append(Spin(list(pool), names, colors, pick, f"RAFFLE DRAW  ·  Prize {k} of 12", random.Random(k)))
+        del pool[pick]
+    started = time.time()
+    video, seconds = render_video(spins, card("RAFFLE DRAW", ["Test run"]), card("WINNERS", ["Test run"]))
+    out = os.path.join(tempfile.gettempdir(), "raffle_test.mp4")
+    with open(out, "wb") as fh:
+        fh.write(video)
+    peak = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss) // 1024
+    print(f"Made a {seconds:.0f} second video ({len(video) / 1e6:.1f} MB) in {time.time() - started:.0f} seconds, "
+          f"using at most about {peak} MB of memory. Saved to {out}")

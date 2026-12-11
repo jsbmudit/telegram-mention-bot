@@ -224,7 +224,7 @@ async def _show_video(context, chat_id: int, people, draws, winners, names, colo
     note = None
     try:
         note = await _send(context, chat_id, f"🎲 The random number is in (drand round #{rnd}). "
-                                             "Making the draw video, about a minute...")
+                                             "Making the draw video, it takes a minute or two...")
     except TelegramError:
         pass
     spins = [_spin(d, names, colors, len(draws), randomness) for d in draws]
