@@ -158,6 +158,36 @@ def raid_update_html(db: Database, raid, now: float, tracking_on: bool) -> str:
     ])
 
 
+# ---------------------------------------------------------------- inactive members
+
+def inactive_members(db: Database, chat_id: int, since: float, skip_ids: set[int]) -> dict:
+    """Who hasn't commented on any raid since `since`, for clearing out inactive members.
+
+    People the bot first saw after `since` are listed apart as new: they haven't had the full
+    time yet. People in `skip_ids` (admins, the bot) are left out.
+    """
+    last = db.last_raid_comments(chat_id)
+    ambassadors = db.ambassadors(chat_id)
+    out = {"raids": len(db.raids_since(chat_id, since)), "registered": [], "unregistered": [],
+           "ambassadors": [], "new": []}
+    for m in db.list_members(chat_id):
+        uid = m["user_id"]
+        if uid is not None and uid in skip_ids:
+            continue
+        if uid is not None and last.get(uid, 0) >= since:
+            continue  # active
+        person = {"user_id": uid, "username": m["username"], "name": m["name"], "last": last.get(uid)}
+        if m["added_at"] > since:
+            out["new"].append(person)
+        elif uid in ambassadors:
+            out["ambassadors"].append(person)
+        elif m["registered"]:
+            out["registered"].append(person)
+        else:
+            out["unregistered"].append(person)
+    return out
+
+
 # ---------------------------------------------------------------- leaderboard
 
 STREAK_BONUS_EVERY = 2  # +1 point for every this many raids joined in a row

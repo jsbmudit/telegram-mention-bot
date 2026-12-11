@@ -1599,6 +1599,8 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     await h.send(BOB, "gm")
     await h.register(ALICE, "alicex", wallet(1))
     await h.register(BOB, "bobx", wallet(2))
+    db.conn.execute("UPDATE users SET registered_at = ?", (time.time() - 30 * 86400,))  # before the round
+    db.conn.commit()
 
     # Not ready: no raids yet. The admin is told privately why.
     tg.clear()
@@ -1683,7 +1685,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     assert "12 prizes of $5, max 3 wins ($15) per person" in ask["text"]
     assert "joined at least 4 of them (65%, the rules say 75%)" in ask["text"]  # the admin sees the real numbers
     # Alice: 7 raids + 7 fast + 3 streak = 17 tickets. Bob: 5 raids + 2 streak = 7.
-    assert "1. alice: 17 tickets (7 raids)" in ask["text"] and "2. bobby: 7 tickets (5 raids)" in ask["text"]
+    assert "1. alice: 17 tickets (7 of 7 raids)" in ask["text"] and "2. bobby: 7 tickets (5 of 7 raids)" in ask["text"]
     assert "Only 6 prizes can be won" in ask["text"] and "$30 would be left over" in ask["text"]
     assert not any(int(p["chat_id"]) == chat_id for p in tg.of("sendMessage"))
 
@@ -1756,4 +1758,66 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     tg.clear()
     await h.send(ADMIN, "/raffle 60")
     assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
+    await h.app.shutdown()
+
+
+def test_inactive_members(tmp_path):
+    asyncio.run(_inactive_members(tmp_path))
+
+
+async def _inactive_members(tmp_path):
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    dave = {"id": 15, "is_bot": False, "first_name": "Dave", "username": "dave_amb"}
+    newbie = {"id": 16, "is_bot": False, "first_name": "Nina", "username": "nina_new"}
+    await h.send(ADMIN, "/addusers @alice @bobby @carol_x")
+    h.x.users["davex"] = ("333", "DaveX")
+    for u, handle in ((ALICE, "alicex"), (BOB, "bobx"), (dave, "davex")):
+        await h.send(u, "gm")
+        await h.register(u, handle, wallet(u["id"]))
+    assert all(m["registered"] for m in db.list_members(chat_id) if m["user_id"] in (11, 12, 15))
+    await h.send(ADMIN, "/ambassador @dave_amb")
+    # Everyone so far has been in the group for a month.
+    db.conn.execute("UPDATE members SET added_at = ?", (time.time() - 30 * 86400,))
+    db.conn.commit()
+    await h.send(newbie, "hi")  # joined today
+
+    # No raids yet: nothing to go on.
+    tg.clear()
+    await h.send(ADMIN, "/inactive")
+    assert any("no raids in the last 14 days" in t for t in tg.texts())
+
+    # An old raid 20 days ago (Bob commented) and a recent one (Alice commented).
+    for days_ago, user in ((20, 12), (2, 11)):
+        db.set_group(chat_id, "last_tag_at", 0)
+        await h.send(ADMIN, f"@raidall https://x.com/someone/status/{1861234567890000000 + days_ago}")
+        raid = db.latest_raid(chat_id)
+        started = time.time() - days_ago * 86400
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?", (started, started + 3600, raid["id"]))
+        db.conn.commit()
+        db.add_engagement(raid["id"], user, f"r{days_ago}", "u", started + 60)
+        await h.send(ADMIN, "/endraid")
+
+    tg.clear()
+    await h.send(ADMIN, "/inactive 14")
+    report = next(p for p in tg.of("sendMessage") if "Inactive in the last 14 days" in p["text"])
+    text = report["text"]
+    assert int(report["chat_id"]) == ADMIN["id"]  # sent privately
+    assert "1 raid in that time" in text
+    assert "<b>Registered, no raid comments (1)</b>\n@bobby (last raid 20d ago)" in text
+    assert "<b>Not registered (can't be tracked) (1)</b>\n@carol_x" in text
+    assert "<b>Ambassadors, no raid comments (1)</b>\n@dave_amb (never)" in text
+    assert "not counted yet (1)</b>\n@nina_new" in text
+    assert "@alice" not in text and "@boss" not in text  # active, and an admin
+
+    # Looking back 30 days, Bob's comment counts and he's active.
+    tg.clear()
+    await h.send(ADMIN, "/inactive 30")
+    text = next(p["text"] for p in tg.of("sendMessage") if "Inactive in the last 30 days" in p["text"])
+    assert "@bobby" not in text and "2 raids in that time" in text
+    tg.clear()
+    await h.send(ADMIN, "/inactive soon")
+    assert any("Usage: /inactive" in t for t in tg.texts())
     await h.app.shutdown()

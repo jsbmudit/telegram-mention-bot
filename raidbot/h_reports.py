@@ -263,6 +263,7 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /addusers @a @b: add people to the tag list
 /removeuser @a: remove someone from the tag list
 /members: who is and isn't registered (sent privately)
+/inactive 14: who hasn't commented on any raid in 14 days (sent privately), for clearing out inactive members
 /setgreet: set the welcome message (use {name})
 /greet: post the welcome message
 

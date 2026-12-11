@@ -10,8 +10,9 @@ from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from . import core
 from .common import (
-    MEDIUM, bot_link, get_cfg, get_db, is_admin, is_group, message_links, safe_delete, tell_admin,
+    MEDIUM, admin_ids, bot_link, get_cfg, get_db, is_admin, is_group, message_links, safe_delete, tell_admin,
     sender_key,
 )
 from .utils import mention_html
@@ -207,6 +208,61 @@ async def removeuser_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     db = get_db(context)
     removed = sum(db.remove_member_by_username(msg.chat_id, n) for n in names)
     await tell_admin(context, msg, f"Removed {removed} from the tag list.")
+
+
+INACTIVE_LIST_LIMIT = 100
+
+
+def _people(people: list[dict], now: float, with_last: bool = False) -> str:
+    """Names for the admin's private list. Tapping one opens their profile; nobody is notified."""
+    parts = []
+    for p in people[:INACTIVE_LIST_LIMIT]:
+        name = mention_html(p["user_id"], p["username"], p["name"]) if (p["user_id"] or p["username"]) \
+            else html.escape(p["name"] or "member")
+        if with_last:
+            name += f" (last raid {int((now - p['last']) // 86400)}d ago)" if p["last"] else " (never)"
+        parts.append(name)
+    if len(people) > INACTIVE_LIST_LIMIT:
+        parts.append(f"and {len(people) - INACTIVE_LIST_LIMIT} more")
+    return ", ".join(parts)
+
+
+async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/inactive or /inactive 14: who hasn't commented on any raid in that many days (sent privately)."""
+    msg = update.effective_message
+    if not is_group(update) or not await is_admin(context, msg.chat_id, msg):
+        return
+    args = context.args or []
+    if args and (not args[0].isdigit() or not 1 <= int(args[0]) <= 365):
+        await tell_admin(context, msg, "Usage: /inactive or /inactive 14 (the number of days to look back).")
+        return
+    days = int(args[0]) if args else 14
+    now = time.time()
+    db = get_db(context)
+    skip = set(await admin_ids(context, msg.chat_id)) | {context.bot.id}
+    found = core.inactive_members(db, msg.chat_id, now - days * 86400, skip)
+    if not found["raids"]:
+        await tell_admin(context, msg, f"There were no raids in the last {days} days, so there's nothing to go on.")
+        return
+    lines = [f"<b>Inactive in the last {days} days</b>",
+             f"{found['raids']} raid{'' if found['raids'] == 1 else 's'} in that time. Nobody below commented "
+             "on any of them. Admins are left out."]
+    sections = [
+        ("Registered, no raid comments", found["registered"], True),
+        ("Not registered (can't be tracked)", found["unregistered"], False),
+        ("Ambassadors, no raid comments", found["ambassadors"], True),
+    ]
+    total = 0
+    for title, people, with_last in sections:
+        if people:
+            total += len(people)
+            lines += ["", f"<b>{title} ({len(people)})</b>", _people(people, now, with_last)]
+    if not total:
+        lines += ["", "Everyone was active. 🎉"]
+    if found["new"]:
+        lines += ["", f"<b>New in the last {days} days, not counted yet ({len(found['new'])})</b>",
+                  _people(found["new"], now)]
+    await tell_admin(context, msg, "\n".join(lines), MEDIUM)
 
 
 async def members_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

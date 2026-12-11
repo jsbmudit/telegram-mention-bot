@@ -17,7 +17,7 @@ from .h_backup import backup_cmd, backup_job
 from .h_feed import feed_job, feedoff_cmd, feedon_cmd, feeds_cmd
 from .h_lock import finish_lock, lock_cmd, refresh_lock_notice, unlock_cmd
 from .h_members import (
-    addusers_cmd, members_cmd, on_chat_member, on_left_member, on_my_chat_member, on_new_members,
+    addusers_cmd, inactive_cmd, members_cmd, on_chat_member, on_left_member, on_my_chat_member, on_new_members,
     removeuser_cmd, track_message, welcome_cmd,
 )
 from .h_raid import (
@@ -46,6 +46,7 @@ GROUP_COMMANDS = [
     BotCommand("addusers", "Admins: add @usernames to the tag list"),
     BotCommand("removeuser", "Admins: remove someone from the tag list"),
     BotCommand("members", "Admins: who is registered"),
+    BotCommand("inactive", "Admins: who hasn't raided lately, e.g. /inactive 14"),
     BotCommand("settemplate", "Admins: set a raid template, e.g. /settemplate fun"),
     BotCommand("templates", "Admins: list raid templates"),
     BotCommand("template", "Admins: preview a template, e.g. /template fun"),
@@ -175,7 +176,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     commands = {
         "all": all_cmd, "raidall": raidall_cmd, "allraid": raidall_cmd, "endraid": endraid_cmd,
         "raidlock": lock_cmd, "raidunlock": unlock_cmd, "addusers": addusers_cmd, "removeuser": removeuser_cmd,
-        "members": members_cmd, "template": template_cmd, "templates": templates_cmd,
+        "members": members_cmd, "inactive": inactive_cmd, "template": template_cmd, "templates": templates_cmd,
         "deltemplate": deltemplate_cmd, "feedon": feedon_cmd, "feedoff": feedoff_cmd, "feeds": feeds_cmd, "greet": welcome_cmd, "raidcsv": raidcsv_cmd,
         "resetleaderboard": resetleaderboard_cmd, "raffle": raffle_cmd, "ambassador": ambassador_cmd,
     }
