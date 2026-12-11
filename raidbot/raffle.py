@@ -158,31 +158,29 @@ def rules_html() -> str:
         "🎡 <b>RAFFLE RULES</b>",
         "",
         "<b>Earn tickets</b>",
-        "Every raid you comment on earns points, and every point is one raffle ticket:",
+        "Comment on raids to earn points. 1 point = 1 ticket:",
         "• 1 point per raid",
-        "• +1 if you comment within the first 10 minutes",
+        "• +1 if you comment within 10 minutes",
         "• +1 for every 2 raids in a row",
-        "More tickets means a better chance to win.",
+        "More tickets, better odds.",
         "",
         "<b>Rounds</b>",
-        f"A round lasts at least {ROUND_MIN_DAYS} days and at least {ROUND_MIN_RAIDS} raids. When it's done, "
-        "the raffle is drawn live in the group and a new round starts with everyone at zero.",
+        f"At least {ROUND_MIN_DAYS} days and {ROUND_MIN_RAIDS} raids. Then a live draw here, and everyone "
+        "restarts at zero.",
         "",
         "<b>Who can enter</b>",
-        "• Register with /register (your X account and Verona address)",
+        "• Register with /register (X account and Verona address)",
         f"• Comment on at least {RULES_PERCENT}% of the round's raids",
         "• Ambassadors are not eligible for the raffle",
         "",
         "<b>Prizes</b>",
-        f"The prize pool is announced at each draw. Prizes are drawn one ticket at a time, "
-        f"{money(DEFAULT_PRICE)} each, and one person can win up to {DEFAULT_MAX_WINS} times "
-        f"({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}). Each win takes that ticket off the wheel. "
-        "Prizes are sent to your registered Verona address.",
+        f"Prize pool announced at each draw. Each prize is a {money(DEFAULT_PRICE)} ticket drawn from the wheel, "
+        f"and that ticket comes off. Max {DEFAULT_MAX_WINS} wins ({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}) "
+        "per person, paid to your Verona address.",
         "",
         "<b>Fair draw</b>",
-        "Winners are picked by drand, a public random number that nobody controls, not even the admins. "
-        "Before each draw, the bot announces which drand number it will use. That number doesn't exist "
-        "yet, so nobody can know the winners in advance, and anyone can check the result afterwards.",
+        "Winners come from drand, a public random number nobody controls, admins included. The bot names the "
+        "number before it exists, so nobody knows the winners early and anyone can check them.",
         "",
-        "Check your points with /leaderboard.",
+        "Your points: /leaderboard",
     ])
