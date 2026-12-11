@@ -225,6 +225,11 @@ Press Start on @raids_bot once so it can message you.
     still has every past raid. A raid that's running during the reset doesn't
     count on the new leaderboard.
 
+/resetleaderboard 4
+    Counts the leaderboard (and the raffle round) from raid #4 onwards, for
+    example to leave out test raids #1 to #3. Points are worked out again from
+    raid #4 on. Asks you to confirm first. Nothing is deleted.
+
 Weekly leaderboard
     Posted in the group automatically every Monday (UTC): the standings since
     the last reset. Every admin who has pressed Start on the bot also gets the
@@ -240,9 +245,10 @@ How rounds work
     privately when a round is complete. /leaderboard shows how far along it is.
 
 Who's in the draw
-    Registered members who joined at least 75% of the round's raids, rounded
-    down (5 of 7, 6 of 8, 7 of 10). Ambassadors are left out. Every leaderboard
-    point is one ticket.
+    Registered members who joined at least 65% of the round's raids, rounded
+    down (4 of 7, 5 of 8, 7 of 11). Ambassadors are left out. Every leaderboard
+    point is one ticket. The share can be changed on the server
+    (RAFFLE_ENTRY_PERCENT) when the group grows.
 
 /raffle 60
     Draws $60 in $5 tickets. One person can win at most 3 times ($15).
@@ -251,14 +257,18 @@ Who's in the draw
     Then, live in the group:
       1. The list of who's in, and the drand round that will pick the winners.
          drand is a public random number nobody controls, not even the bot.
-      2. One spinning wheel per prize. Each ticket is its own slice, scattered
+      2. One video of the whole draw (about 1.5 minutes for 12 prizes): the
+         wheel spins once per prize. Each ticket is its own slice, scattered
          around the wheel. Under the winner: their tickets out of the total,
          like "11 tickets out of 98". Each win takes that ticket off the wheel.
-      3. The results: who won how much.
+         It ends with a list of the winners. The video stays in the chat, so
+         anyone who wasn't online can watch it later.
+      3. The results, posted once the video has played: who won how much.
     You get the winners privately as a CSV, with Verona addresses and amounts
     to pay, plus the round's final leaderboard. A new round starts.
     It won't run while a raid is running or before the round is complete.
-    Takes about 2 minutes for 12 prizes.
+    Takes about 3 minutes for 12 prizes, including making the video.
+    If the video can't be made, each spin is posted on its own instead.
 
 /raffle 50 5 2
     Other amounts: $50 in $5 tickets, max 2 wins per person.

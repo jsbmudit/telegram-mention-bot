@@ -12,7 +12,7 @@ from telegram.ext import ContextTypes
 
 from . import core, raffle
 from .common import (
-    MEDIUM, ANONYMOUS_ADMIN_BOT_ID, admin_ids, bot_link, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin,
+    MEDIUM, ANONYMOUS_ADMIN_BOT_ID, admin_ids, bot_link, get_cfg, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin,
 )
 from .utils import utc_str, week_start
 
@@ -94,7 +94,7 @@ async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     db = get_db(context)
     rows, since, raid_count = standings(db, msg.chat_id)
-    extra = raffle.round_line(raffle.round_status(db, msg.chat_id))
+    extra = raffle.round_line(raffle.round_status(db, msg.chat_id, percent=get_cfg(context).raffle_entry_percent))
     await reply_temp(context, msg, core.leaderboard_html(rows, since, raid_count, "Leaderboard", extra=extra), MEDIUM)
 
 
@@ -105,16 +105,36 @@ async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     db = get_db(context)
     db.ensure_group(msg.chat_id, update.effective_chat.title)
-    text = ("<b>Reset the leaderboard?</b>\n"
-            "Everyone starts again from 0 points and 0 streak. Only raids started after the reset count.\n"
-            "Nothing is deleted: /raidcsv still has every past raid. I'll send you the final standings "
-            "as a CSV first.")
-    live = db.active_raids(msg.chat_id)
-    if live:
-        nums = ", ".join(f"#{r['raid_no']}" for r in live)
-        text += f"\n\nRaid {nums} is running now and won't count on the new leaderboard."
+    args = context.args or []
+    if args and not args[0].lstrip("#").isdigit():
+        await tell_admin(context, msg, "Usage: /resetleaderboard to start from zero, or /resetleaderboard 4 "
+                                       "to count from raid #4 onwards.")
+        return
+    if args:
+        # Count from a given raid: earlier raids (like test raids) stop counting, later ones stay.
+        raid = db.get_raid_by_no(msg.chat_id, int(args[0].lstrip("#")))
+        if not raid:
+            await tell_admin(context, msg, f"There's no raid #{html.escape(args[0].lstrip('#'))} in this group.")
+            return
+        n = raid["raid_no"]
+        earlier = f"Raids #1 to #{n - 1} stop counting. " if n > 2 else "Raid #1 stops counting. " if n == 2 else ""
+        text = (f"<b>Count the leaderboard from raid #{n}?</b>\n"
+                f"{earlier}Raid #{n} (started {utc_str(raid['started_at'])[:10]}) and every raid after it count, "
+                f"and the raffle round starts from raid #{n}. Everyone's points are worked out again from those raids.\n"
+                "Nothing is deleted: /raidcsv still has every raid. I'll send you the current standings as a CSV first.")
+        data = f"lbreset:{msg.chat_id}:{n}"
+    else:
+        text = ("<b>Reset the leaderboard?</b>\n"
+                "Everyone starts again from 0 points and 0 streak. Only raids started after the reset count.\n"
+                "Nothing is deleted: /raidcsv still has every past raid. I'll send you the final standings "
+                "as a CSV first.")
+        live = db.active_raids(msg.chat_id)
+        if live:
+            nums = ", ".join(f"#{r['raid_no']}" for r in live)
+            text += f"\n\nRaid {nums} is running now and won't count on the new leaderboard."
+        data = f"lbreset:{msg.chat_id}"
     buttons = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Yes, reset", callback_data=f"lbreset:{msg.chat_id}"),
+        InlineKeyboardButton("Yes, reset", callback_data=data),
         InlineKeyboardButton("Cancel", callback_data="lbreset:no"),
     ]])
     await tell_admin(context, msg, text, MEDIUM, reply_markup=buttons)
@@ -123,7 +143,8 @@ async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
 async def resetleaderboard_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # The buttons are usually in the admin's private chat, so the group comes from the button itself.
     query = update.callback_query
-    choice = query.data.split(":", 1)[1]
+    parts = query.data.split(":")
+    choice = parts[1]
     if choice == "no":
         await query.answer("Cancelled.")
         try:
@@ -141,13 +162,16 @@ async def resetleaderboard_button(update: Update, context: ContextTypes.DEFAULT_
     rows, since, raid_count = standings(db, chat_id)
     data = core.summary_csv(db, chat_id, rows, since, raid_count)
     now = time.time()
-    db.set_group(chat_id, "lb_reset_at", now)
     title = group["title"] if group and group["title"] else "your group"
+    from_raid = db.get_raid_by_no(chat_id, int(parts[2])) if len(parts) > 2 else None
+    if len(parts) > 2 and not from_raid:
+        await query.message.edit_text("That raid doesn't exist any more. Nothing changed.")
+        return
+    db.set_group(chat_id, "lb_reset_at", from_raid["started_at"] if from_raid else now)
+    done = (f"The leaderboard now counts from raid #{from_raid['raid_no']}." if from_raid else
+            "Leaderboard reset. Raids from now on count toward the new one.")
     try:
-        await query.message.edit_text(
-            f"<b>{html.escape(title)}</b>\nLeaderboard reset. Raids from now on count toward the new one.",
-            parse_mode=ParseMode.HTML,
-        )
+        await query.message.edit_text(f"<b>{html.escape(title)}</b>\n{done}", parse_mode=ParseMode.HTML)
     except TelegramError:
         pass
     if raid_count:
@@ -176,10 +200,10 @@ async def weekly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         rows, since, raid_count = standings(db, chat_id)
         if not rows:
             continue
+        round_info = raffle.round_line(raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent))
         try:
             await context.bot.send_message(
-                chat_id, core.leaderboard_html(rows, since, raid_count, "Weekly leaderboard",
-                                               extra=raffle.round_line(raffle.round_status(db, chat_id))),
+                chat_id, core.leaderboard_html(rows, since, raid_count, "Weekly leaderboard", extra=round_info),
                 parse_mode=ParseMode.HTML,
             )
         except TelegramError as e:
@@ -245,11 +269,12 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /raidcsv: the latest raid. /raidcsv 3: raid 3. /raidcsv all: every raid
 /raidcsv summary: everyone's points, raids and streaks since the last reset
 /resetleaderboard: start the leaderboard from zero (asks you to confirm)
+/resetleaderboard 4: count the leaderboard from raid #4 on (to leave out test raids)
 
 <b>Admins: raffle</b>
 /raffle 60: draw $60 in $5 tickets, max 3 wins each, live on a wheel (shows you who's in first)
 /raffle 50 5 2: $50 in $5 tickets, max 2 wins each
-A round needs 7+ days and 7+ raids. Entry: joined 75% of the round's raids. Points = tickets.
+A round needs 7+ days and 7+ raids. Entry: joined 65% of the round's raids. Points = tickets.
 /ambassador @name: leave someone out of raffles. /ambassador remove @name. /ambassador: list
 
 <b>Bot owner</b> (in a private chat with me)

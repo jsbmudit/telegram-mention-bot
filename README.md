@@ -36,6 +36,7 @@ The bot reads its secrets from environment variables only. Never put them in fil
 | `BOT_OWNER_ID` | recommended | Your Telegram user ID. You get the backups and can run `/backup`. Without it, automatic backups are off |
 | `BACKUP_INTERVAL_HOURS` | no | How often the automatic backup is sent (default 24, at most once an hour) |
 | `RAID_UPDATE_HOURS` | no | How often "raid still ongoing" is posted during a raid (default 4, 0 turns it off) |
+| `RAFFLE_ENTRY_PERCENT` | no | Share of a round's raids someone must join to be in the raffle (default 65, rounded down) |
 
 ```bash
 python3 -m venv .venv

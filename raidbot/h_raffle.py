@@ -16,7 +16,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from . import core, drand, raffle, wheel
-from .common import MEDIUM, admin_ids, get_db, is_admin, is_group, tell_admin, tell_admin_id
+from .common import MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, safe_delete, tell_admin, tell_admin_id
 from .utils import csv_safe
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ _USERNAME_RE = re.compile(r"@([A-Za-z0-9_]{4,32})")
 SHOW_SECONDS = wheel.SPIN_SECONDS + 4
 GAP_SECONDS = 2.5
 MAX_LISTED = 40  # entries listed by name in the group; the rest are counted
+VIDEO_WAIT = 1.0  # results are posted after this much of the video's length
 
 USAGE = ("Usage: /raffle 60\n"
          "That's $60 in $5 tickets, max 3 wins per person.\n"
@@ -71,7 +72,7 @@ def _blocked(db, chat_id: int, context) -> str | None:
     if live:
         nums = ", ".join(f"#{r['raid_no']}" for r in live)
         return f"Raid {nums} is still running. Wait for it to end (or use /endraid), so everyone's points are final."
-    status = raffle.round_status(db, chat_id)
+    status = raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent)
     if not status.ready:
         day = min(raffle.ROUND_MIN_DAYS, int(status.days) + 1)
         return (f"The round isn't complete yet: {status.raids} of {raffle.ROUND_MIN_RAIDS} raids, "
@@ -109,7 +110,7 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if problem:
         await tell_admin(context, msg, problem)
         return
-    status = raffle.round_status(db, msg.chat_id)
+    status = raffle.round_status(db, msg.chat_id, percent=get_cfg(context).raffle_entry_percent)
     people = raffle.entries(db, msg.chat_id, status)
     prizes = round(total / price)
     tickets = sum(e.tickets for e in people)
@@ -170,10 +171,14 @@ async def raffle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
-def _render(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness: str):
+def _spin(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness: str) -> wheel.Spin:
     rng = random.Random(f"{randomness}:wheel:{draw.prize_no}")  # only where slices sit on the wheel
-    title = f"RAFFLE DRAW  ·  Prize {draw.prize_no} of {prizes}"
-    return wheel.render_spin(draw.pool, names, colors, draw.ticket, title, rng)
+    return wheel.Spin(draw.pool, names, colors, draw.ticket, f"RAFFLE DRAW  ·  Prize {draw.prize_no} of {prizes}", rng)
+
+
+def _render(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness: str):
+    s = _spin(draw, names, colors, prizes, randomness)
+    return wheel.render_spin(s.owners, s.names, s.colors, s.win_ticket, s.title, s.rng)
 
 
 async def _render_async(*args):
@@ -195,6 +200,91 @@ async def _run_draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: flo
         _running(context).discard(chat_id)
 
 
+def _video_cards(people, winners, draws, total: float, price: float, max_wins: int, rnd: int):
+    tickets = sum(e.tickets for e in people)
+    opening = wheel.card("RAFFLE DRAW", [
+        f"{raffle.money(total)} up for grabs",
+        f"{len(draws)} prize{'' if len(draws) == 1 else 's'} of {raffle.money(price)}",
+        f"Max {max_wins} wins per person", "",
+        f"{len(people)} {'person' if len(people) == 1 else 'people'} · {tickets} tickets",
+    ], f"drand round #{rnd}")
+    lines = [f"{wheel.short(e.name, 16)}: {n} win{'' if n == 1 else 's'} = {raffle.money(n * price)}"
+             for e, n in winners[:18]]
+    if len(winners) > 18:
+        lines.append(f"and {len(winners) - 18} more")
+    closing = wheel.card("WINNERS", lines, "Congrats to all the winners!")
+    return opening, closing
+
+
+async def _show_video(context, chat_id: int, people, draws, winners, names, colors, total: float, price: float,
+                      max_wins: int, rnd: int, randomness: str) -> bool:
+    """Post the whole draw as one video. False if it couldn't be made or sent."""
+    if not draws:
+        return False
+    note = None
+    try:
+        note = await _send(context, chat_id, f"🎲 The random number is in (drand round #{rnd}). "
+                                             "Making the draw video, about a minute...")
+    except TelegramError:
+        pass
+    spins = [_spin(d, names, colors, len(draws), randomness) for d in draws]
+    opening, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
+    try:
+        video, seconds = await asyncio.to_thread(wheel.render_video, spins, opening, closing)
+    except Exception:
+        log.exception("Couldn't make the raffle video, posting one spin at a time instead")
+        video = None
+    if note:
+        await safe_delete(context, chat_id, note.message_id)
+    if video is None:
+        return False
+    try:
+        await context.bot.send_video(
+            chat_id, InputFile(video, filename="raffle_draw.mp4"), duration=round(seconds),
+            width=wheel.W, height=wheel.H, supports_streaming=True, parse_mode=ParseMode.HTML,
+            caption=f"🎡 <b>RAFFLE DRAW</b> · {len(draws)} prizes · press play 👆\n"
+                    "Results come right after the video.",
+        )
+    except TelegramError as e:
+        log.warning("Couldn't post the raffle video in chat %s: %s", chat_id, e)
+        return False
+    await asyncio.sleep(seconds * VIDEO_WAIT)  # no spoilers: results come once the video has played
+    return True
+
+
+async def _show_spins(context, chat_id: int, draws, names, colors, prizes: int, price: float, randomness: str):
+    """The backup: one spinning GIF per prize, each swapped for a still of its result once it has played."""
+    pending = asyncio.ensure_future(_render_async(draws[0], names, colors, prizes, randomness)) if draws else None
+    for i, d in enumerate(draws):
+        media = await pending
+        if i + 1 < len(draws):
+            pending = asyncio.ensure_future(_render_async(draws[i + 1], names, colors, prizes, randomness))
+        result = (f"🏆 Prize {d.prize_no} of {prizes}: <b>{html.escape(names[d.user_id])}</b> wins "
+                  f"{raffle.money(price)}\n{d.held} ticket{'' if d.held == 1 else 's'} out of {d.total}")
+        try:
+            if media:
+                gif, png = media
+                sent = await context.bot.send_animation(
+                    chat_id, InputFile(gif, filename=f"raffle_{d.prize_no}.gif"),
+                    caption=f"🎡 Prize {d.prize_no} of {prizes}: {raffle.money(price)}",
+                )
+                await asyncio.sleep(SHOW_SECONDS)
+                try:
+                    await context.bot.edit_message_media(
+                        InputMediaPhoto(png, caption=result, parse_mode=ParseMode.HTML),
+                        chat_id=chat_id, message_id=sent.message_id,
+                    )
+                except TelegramError as e:
+                    log.info("Couldn't swap the wheel for its result: %s", e)
+                    await _send(context, chat_id, result)
+            else:
+                await _send(context, chat_id, result)
+        except TelegramError as e:
+            log.warning("Couldn't post raffle spin %s in chat %s: %s", d.prize_no, chat_id, e)
+            await _send(context, chat_id, result)
+        await asyncio.sleep(GAP_SECONDS)
+
+
 async def _send(context, chat_id: int, text: str):
     return await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
@@ -202,7 +292,7 @@ async def _send(context, chat_id: int, text: str):
 async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, price: float,
                 max_wins: int, started_by: int) -> None:
     db = get_db(context)
-    status = raffle.round_status(db, chat_id)
+    status = raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent)
     people = raffle.entries(db, chat_id, status)
     prizes = round(total / price)
     tickets = sum(e.tickets for e in people)
@@ -246,38 +336,13 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     )
     db.set_group(chat_id, "lb_reset_at", now)
 
-    # 3. The show: one spin per prize. The next wheel is drawn while this one is on screen.
+    # 3. The show: every spin in one video, so the chat stays clean and anyone who wasn't
+    #    online can watch exactly what happened. If the video can't be made, one spin per message.
     names = {e.user_id: e.name for e in people}
     colors = {e.user_id: wheel.PALETTE[i % len(wheel.PALETTE)] for i, e in enumerate(people)}
-    pending = asyncio.ensure_future(_render_async(draws[0], names, colors, prizes, randomness)) if draws else None
-    for i, d in enumerate(draws):
-        media = await pending
-        if i + 1 < len(draws):
-            pending = asyncio.ensure_future(_render_async(draws[i + 1], names, colors, prizes, randomness))
-        result = (f"🏆 Prize {d.prize_no} of {prizes}: <b>{html.escape(names[d.user_id])}</b> wins "
-                  f"{raffle.money(price)}\n{d.held} ticket{'' if d.held == 1 else 's'} out of {d.total}")
-        try:
-            if media:
-                gif, png = media
-                sent = await context.bot.send_animation(
-                    chat_id, InputFile(gif, filename=f"raffle_{d.prize_no}.gif"),
-                    caption=f"🎡 Prize {d.prize_no} of {prizes}: {raffle.money(price)}",
-                )
-                await asyncio.sleep(SHOW_SECONDS)
-                try:
-                    await context.bot.edit_message_media(
-                        InputMediaPhoto(png, caption=result, parse_mode=ParseMode.HTML),
-                        chat_id=chat_id, message_id=sent.message_id,
-                    )
-                except TelegramError as e:
-                    log.info("Couldn't swap the wheel for its result: %s", e)
-                    await _send(context, chat_id, result)
-            else:
-                await _send(context, chat_id, result)
-        except TelegramError as e:
-            log.warning("Couldn't post raffle spin %s in chat %s: %s", d.prize_no, chat_id, e)
-            await _send(context, chat_id, result)
-        await asyncio.sleep(GAP_SECONDS)
+    if not await _show_video(context, chat_id, people, draws, winners, names, colors, total, price, max_wins, rnd,
+                             randomness):
+        await _show_spins(context, chat_id, draws, names, colors, len(draws), price, randomness)
 
     # 4. The results, and the details for paying the winners, privately to the admin.
     given = len(draws) * price
@@ -289,7 +354,7 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     if given < total:
         lines.append(f"{raffle.money(total - given)} wasn't won: everyone left had reached the max wins.")
     lines += ["", f"🎲 drand round #{rnd}",
-              f"A new round starts now. Join at least {raffle.ENTRY_PERCENT}% of the raids to be in the next draw."]
+              f"A new round starts now. Join at least {status.percent}% of the raids to be in the next draw."]
     await _send(context, chat_id, "\n".join(lines))
 
     group = db.get_group(chat_id)
@@ -374,7 +439,7 @@ async def round_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     db = get_db(context)
     for group in db.all_groups():
         chat_id = group["chat_id"]
-        status = raffle.round_status(db, chat_id)
+        status = raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent)
         if not status.ready or group["round_notified_for"] == status.since:
             continue
         db.set_group(chat_id, "round_notified_for", status.since)

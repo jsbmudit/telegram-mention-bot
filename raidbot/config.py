@@ -25,6 +25,7 @@ class Config:
     owner_id: int | None = None  # Telegram user ID of the bot's owner: gets backups and can run /backup
     backup_interval: int = 24 * 3600  # seconds between automatic backups
     raid_update_interval: int = 4 * 3600  # seconds between "raid still ongoing" updates (0 = off)
+    raffle_entry_percent: int = 65  # share of a round's raids someone must join to be in the raffle
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -72,6 +73,7 @@ def load_config() -> Config:
         owner_id=_int_env("BOT_OWNER_ID", 0) or None,
         backup_interval=max(3600, _int_env("BACKUP_INTERVAL_HOURS", 24) * 3600),
         raid_update_interval=max(0, _int_env("RAID_UPDATE_HOURS", 4)) * 3600,
+        raffle_entry_percent=min(100, max(1, _int_env("RAFFLE_ENTRY_PERCENT", 65))),
     )
 
 

@@ -2,8 +2,9 @@
 
 - A round is the time since the leaderboard was last reset (a raffle resets it).
   It's complete once it has lasted at least 7 days AND had at least 7 raids.
-- Anyone registered in the group who joined at least 75% of the round's raids
-  (rounded down) is in the draw, except ambassadors. Their points are their tickets.
+- Anyone registered in the group who joined at least 65% of the round's raids
+  (rounded down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors.
+  Their points are their tickets.
 - Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
   wheel, and someone who has won the most a person can win has all their tickets taken off.
 - Winners come from a drand random number R. Tickets are numbered from 0 in the order
@@ -21,7 +22,7 @@ from .db import Database
 
 ROUND_MIN_RAIDS = 7
 ROUND_MIN_DAYS = 7
-ENTRY_PERCENT = 75
+ENTRY_PERCENT = 65  # the default; the server setting RAFFLE_ENTRY_PERCENT overrides it
 DEFAULT_PRICE = 5
 DEFAULT_MAX_WINS = 3
 MAX_PRIZES = 30  # keeps a draw to a few minutes in the chat
@@ -35,13 +36,15 @@ class RoundStatus:
     days: float
     ready: bool
     min_raids_to_enter: int
+    percent: int = ENTRY_PERCENT
 
 
-def min_raids_to_enter(raids: int) -> int:
-    return max(1, raids * ENTRY_PERCENT // 100)  # 75% rounded down: 5 of 7, 6 of 8, 7 of 10
+def min_raids_to_enter(raids: int, percent: int = ENTRY_PERCENT) -> int:
+    return max(1, raids * percent // 100)  # rounded down. 65%: 4 of 7, 5 of 8, 7 of 11
 
 
-def round_status(db: Database, chat_id: int, now: float | None = None) -> RoundStatus:
+def round_status(db: Database, chat_id: int, now: float | None = None,
+                 percent: int = ENTRY_PERCENT) -> RoundStatus:
     now = now or time.time()
     group = db.get_group(chat_id)
     since = group["lb_reset_at"] if group else 0
@@ -49,7 +52,7 @@ def round_status(db: Database, chat_id: int, now: float | None = None) -> RoundS
     started = since or (raids[0]["started_at"] if raids else now)
     days = max(0.0, now - started) / 86400
     ready = len(raids) >= ROUND_MIN_RAIDS and days >= ROUND_MIN_DAYS
-    return RoundStatus(since, started, len(raids), days, ready, min_raids_to_enter(len(raids)))
+    return RoundStatus(since, started, len(raids), days, ready, min_raids_to_enter(len(raids), percent), percent)
 
 
 def round_line(status: RoundStatus) -> str:
@@ -58,7 +61,7 @@ def round_line(status: RoundStatus) -> str:
         return f"🎡 Round complete ({status.raids} raids): raffle coming up!"
     day = min(ROUND_MIN_DAYS, int(status.days) + 1)
     return (f"🎡 Raffle round: {min(status.raids, ROUND_MIN_RAIDS)} of {ROUND_MIN_RAIDS} raids · "
-            f"day {day} of {ROUND_MIN_DAYS}. Join {ENTRY_PERCENT}% of the raids to enter.")
+            f"day {day} of {ROUND_MIN_DAYS}. Join {status.percent}% of the raids to enter.")
 
 
 @dataclass

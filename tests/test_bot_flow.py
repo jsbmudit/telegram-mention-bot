@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from telegram import Update
 from telegram.ext import CallbackContext
 from telegram.request import BaseRequest
@@ -87,7 +88,7 @@ class FakeTelegram(BaseRequest):
                     "can_join_groups": True, "can_read_all_group_messages": True,
                     "supports_inline_queries": False}
         if name in ("sendMessage", "sendDocument", "sendPhoto", "editMessageText", "editMessageReplyMarkup",
-                    "sendAnimation", "editMessageMedia"):
+                    "sendAnimation", "editMessageMedia", "sendVideo"):
             chat_id = int(p.get("chat_id", CHAT["id"]))
             chat = CHAT if chat_id < 0 else {"id": chat_id, "type": "private", "first_name": "x"}
             msg_id = int(p["message_id"]) if "message_id" in p else next(self.ids)
@@ -1528,22 +1529,50 @@ async def _leaderboard_summary_csv_and_reset(tmp_path):
     post = next(t for t in tg.texts() if "Weekly leaderboard" in t)
     assert "Since " in post and "1 raid" in post and "1. alice: 1 pt, 1 raid, streak 1" in post
     assert len(tg.of("sendDocument")) == 1 and "telegram_username" in tg.files[-1].decode("utf-8-sig")
+
+    # /resetleaderboard 2: count from raid #2 (say raid #1 was a test). Raids 2 and 3 count again.
+    tg.clear()
+    await h.send(ADMIN, "/resetleaderboard 99")
+    assert any("There's no raid #99" in t for t in tg.texts())
+    await h.send(ADMIN, "/resetleaderboard 2")
+    ask = next(p for p in tg.of("sendMessage") if "Count the leaderboard from raid #2?" in p["text"])
+    assert "Raid #1 stops counting" in ask["text"]
+    await h.press(ADMIN, f"lbreset:{chat_id}:2", admin_dm)
+    assert db.get_group(chat_id)["lb_reset_at"] == db.get_raid_by_no(chat_id, 2)["started_at"]
+    tg.clear()
+    await h.send(ALICE, "/leaderboard")
+    assert "2 raids" in tg.texts()[-1] and "1. alice: 4 pts, 2 raids, streak 2" in tg.texts()[-1]
     await h.app.shutdown()
 
 
-def test_raffle_live_draw(tmp_path, monkeypatch):
-    asyncio.run(_raffle_live_draw(tmp_path, monkeypatch))
+@pytest.mark.parametrize("video_ok", [True, False])
+def test_raffle_live_draw(tmp_path, monkeypatch, video_ok):
+    asyncio.run(_raffle_live_draw(tmp_path, monkeypatch, video_ok))
 
 
-async def _raffle_live_draw(tmp_path, monkeypatch):
+async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     import csv
     import io
     import raidbot.drand
     import raidbot.h_raffle as hr
     from raidbot import raffle
 
+    import raidbot.wheel
     monkeypatch.setattr(hr, "SHOW_SECONDS", 0)
     monkeypatch.setattr(hr, "GAP_SECONDS", 0)
+    monkeypatch.setattr(hr, "VIDEO_WAIT", 0)
+    made = []
+
+    def fake_video(spins, opening, closing):  # the real video is tested on its own; this keeps the test quick
+        made.append(spins)
+        if not video_ok:
+            raise raidbot.wheel.VideoError("no encoder")
+        return b"\x00\x00\x00\x18ftypmp42 fake video", 98.0
+    monkeypatch.setattr(raidbot.wheel, "render_video", fake_video)
+
+    def fake_gif(owners, names, colors, win_ticket, title, rng):
+        return b"GIF89a fake", b"\x89PNG fake"
+    monkeypatch.setattr(raidbot.wheel, "render_spin", fake_gif)
     monkeypatch.setattr(raidbot.drand, "future_round", lambda now=None, ahead=15: 4242)
     rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
     asked = []
@@ -1642,14 +1671,26 @@ async def _raffle_live_draw(tmp_path, monkeypatch):
     group_msgs = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
     intro = group_msgs[0]
     assert "RAFFLE TIME" in intro and "drand round #4242" in intro and "24 tickets" in intro
-    assert "joined at least 5 of this round's 7 raids" in intro
+    assert "joined at least 4 of this round's 7 raids" in intro
     assert asked == [4242]
-    spins = tg.of("sendAnimation")
-    swaps = tg.of("editMessageMedia")
-    assert len(spins) == 6 and len(swaps) == 6  # only 6 prizes can be won: 3 each
-    first = swaps[0]["media"]
-    first = json.loads(first) if isinstance(first, str) else first
-    assert "Prize 1 of 12" in first["caption"] and "tickets out of 24" in first["caption"]
+    # Only 6 prizes can be won (3 each). The first wheel has all 24 tickets, and each win takes one off.
+    assert len(made) == 1 and len(made[0]) == 6
+    assert len(made[0][0].owners) == 24 and made[0][0].title.endswith("Prize 1 of 6")
+    assert all(len(b.owners) < len(a.owners) for a, b in zip(made[0], made[0][1:]))
+    if video_ok:
+        # One video holds every spin, and the "making the video" note is tidied away.
+        assert len(tg.of("sendVideo")) == 1 and tg.of("sendAnimation") == []
+        assert any("Making the draw video" in t for t in group_msgs)
+        note_ids = [int(p["message_id"]) for p in tg.of("deleteMessage")]
+        assert note_ids
+    else:
+        # No video: one spin per message, each swapped for a still of its result.
+        spins = tg.of("sendAnimation")
+        swaps = tg.of("editMessageMedia")
+        assert tg.of("sendVideo") == [] and len(spins) == 6 and len(swaps) == 6
+        first = swaps[0]["media"]
+        first = json.loads(first) if isinstance(first, str) else first
+        assert "Prize 1 of 6" in first["caption"] and "tickets out of 24" in first["caption"]
     results = group_msgs[-1]
     assert "RAFFLE RESULTS" in results
     assert "alice: 3 wins = $15 (17 tickets)" in results and "bobby: 3 wins = $15 (7 tickets)" in results
@@ -1665,8 +1706,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch):
     # The admin gets the winners (what to pay and where) and the round's final leaderboard.
     docs = tg.of("sendDocument")
     assert len(docs) == 2 and all(int(d["chat_id"]) == ADMIN["id"] for d in docs)
-    winners = list(csv.reader(io.StringIO(tg.files[-2].decode("utf-8-sig"))))
-    assert sum(1 for f in tg.files if bytes(f[:6]) == b"GIF89a") == 6  # one spin per prize
+    winners = list(csv.reader(io.StringIO(bytes(tg.files[-2]).decode("utf-8-sig"))))
     assert winners[0] == hr.WINNERS_CSV_HEADER
     assert winners[1] == ["alice", "https://x.com/AliceX", wallet(1), "3", "15", "17"]
     assert winners[2][0] == "bobby" and winners[2][4] == "15"

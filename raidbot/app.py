@@ -186,7 +186,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CommandHandler("raidhelp", help_cmd))
     app.add_handler(CommandHandler("help", help_cmd, filters=private))  # no clash with other bots in private
     app.add_handler(CallbackQueryHandler(endraid_button, pattern=r"^endraid:\d+$"))
-    app.add_handler(CallbackQueryHandler(resetleaderboard_button, pattern=r"^lbreset:(-?\d+|no)$"))
+    app.add_handler(CallbackQueryHandler(resetleaderboard_button, pattern=r"^lbreset:(-?\d+(:\d+)?|no)$"))
     app.add_handler(CallbackQueryHandler(raffle_button, pattern=r"^raffle:(no|go:-?\d+:[\d.]+:[\d.]+:\d+)$"))
 
     trigger = filters.Regex(TRIGGER_RE) | filters.CaptionRegex(TRIGGER_RE)

@@ -43,7 +43,9 @@ def join(db, raid, user, after=3000):
 
 
 def test_round_rules_and_minimum(tmp_path):
-    assert [raffle.min_raids_to_enter(n) for n in (7, 8, 10, 12, 1)] == [5, 6, 7, 9, 1]
+    # 65% rounded down by default; the server can set another share.
+    assert [raffle.min_raids_to_enter(n) for n in (7, 8, 10, 11, 12, 1)] == [4, 5, 6, 7, 7, 1]
+    assert [raffle.min_raids_to_enter(n, 75) for n in (7, 8, 10, 12)] == [5, 6, 7, 9]
 
     db, raids = setup(tmp_path, raids=6, days_ago=8)
     s = raffle.round_status(db, CHAT)
@@ -56,7 +58,8 @@ def test_round_rules_and_minimum(tmp_path):
 
     db3, _ = setup(tmp_path, raids=7, days_ago=8, name="c")
     s3 = raffle.round_status(db3, CHAT)
-    assert s3.ready and s3.min_raids_to_enter == 5 and "Round complete" in raffle.round_line(s3)
+    assert s3.ready and s3.min_raids_to_enter == 4 and "Round complete" in raffle.round_line(s3)
+    assert raffle.round_status(db3, CHAT, percent=75).min_raids_to_enter == 5
 
     # After a reset (or a raffle), the round starts again from then.
     import time
@@ -69,9 +72,9 @@ def test_entries_exclude_ambassadors_unregistered_and_low_attendance(tmp_path):
     db, raids = setup(tmp_path, raids=7, days_ago=8)
     for r in raids:          # u1: all 7, fast on every raid
         join(db, r, 1, after=60)
-    for r in raids[:5]:      # u2: exactly 5 of 7 (the minimum)
+    for r in raids[:4]:      # u2: exactly 4 of 7 (the minimum at 65%)
         join(db, r, 2)
-    for r in raids[:4]:      # u3: 4 of 7, not enough
+    for r in raids[:3]:      # u3: 3 of 7, not enough
         join(db, r, 3)
     for r in raids:          # u4: all 7, but an ambassador
         join(db, r, 4)
@@ -79,8 +82,8 @@ def test_entries_exclude_ambassadors_unregistered_and_low_attendance(tmp_path):
     s = raffle.round_status(db, CHAT)
     people = raffle.entries(db, CHAT, s)
     assert [e.user_id for e in people] == [1, 2]
-    # u1: 7 raids + 7 fast + 3 streak bonus = 17 tickets. u2: 5 raids + 2 streak bonus = 7.
-    assert [e.tickets for e in people] == [17, 7]
+    # u1: 7 raids + 7 fast + 3 streak bonus = 17 tickets. u2: 4 raids + 2 streak bonus = 6.
+    assert [e.tickets for e in people] == [17, 6]
     assert people[0].wallet == wallet(1) and people[0].x_handle == "x1"
     assert raffle.prize_capacity(people, 3) == 6
     db.set_ambassador(CHAT, 4, False)
@@ -128,3 +131,16 @@ def test_wheel_lands_on_the_winning_ticket():
     assert all(seq[i] != seq[(i + 1) % len(seq)] for i in range(len(seq)))
     # A wheel with one ticket still works.
     wheel.render_spin([7], {7: "solo"}, {7: wheel.PALETTE[0]}, 0, "x", random.Random(2))
+
+
+def test_whole_draw_as_one_video():
+    owners = [1, 1, 2]
+    names, colors = {1: "mudit", 2: "alok"}, {1: wheel.PALETTE[0], 2: wheel.PALETTE[1]}
+    spins = [wheel.Spin(owners, names, colors, 0, "Prize 1 of 2", random.Random(1)),
+             wheel.Spin([1, 2], names, colors, 1, "Prize 2 of 2", random.Random(2))]
+    opening = wheel.card("RAFFLE DRAW", ["$10 up for grabs", "2 prizes of $5"], "drand round #1")
+    closing = wheel.card("WINNERS", ["mudit: 1 win = $5", "alok: 1 win = $5"])
+    video, seconds = wheel.render_video(spins, opening, closing)
+    assert video[4:8] == b"ftyp"  # an MP4 file
+    per_spin = (wheel.SPIN_FRAMES + 1) * wheel.FRAME_MS / 1000 + wheel.HOLD_MS / 1000
+    assert abs(seconds - (wheel.OPENING_MS / 1000 + 2 * per_spin + wheel.CLOSING_MS / 1000)) < 0.2

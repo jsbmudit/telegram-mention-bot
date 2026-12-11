@@ -1,4 +1,5 @@
-"""Draws the raffle wheel as a short spinning animation (GIF) plus a still of where it stopped.
+"""Draws the raffle wheel: the whole draw as one video (every spin in a row), or, if video
+can't be made, one spinning GIF per prize plus a still of where it stopped.
 
 Only draws: who wins is decided before this runs (see raffle.py). Every ticket is its own
 thin slice, scattered around the wheel, in its owner's colour.
@@ -6,7 +7,12 @@ thin slice, scattered around the wheel, in its owner's colour.
 
 import io
 import math
+import os
 import random
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -119,41 +125,137 @@ def _under_pointer(n: int, angle: float) -> int:
     return int(((-angle) % 360) // (360 / n)) % n
 
 
-def render_spin(owners: list, names: dict, colors: dict, win_ticket: int, title: str,
-                rng: random.Random) -> tuple[bytes, bytes]:
-    """Spin a wheel of tickets and stop on `win_ticket`.
+@dataclass
+class Spin:
+    """One spin of the wheel. owners: who holds each ticket on the wheel; names/colors: per owner."""
+    owners: list
+    names: dict
+    colors: dict
+    win_ticket: int
+    title: str
+    rng: random.Random
 
-    owners: who holds each ticket (any hashable id), names/colors: per owner.
-    Returns (GIF of the spin, PNG of where it stopped).
-    """
-    order = scatter(owners, rng)
+
+def _spin(spin: Spin):
+    """(frames, final): a generator of RGB frames for the spin itself, then the still showing the winner."""
+    order = scatter(spin.owners, spin.rng)
     n = len(order)
-    labels = [names[owners[t]] for t in order]
-    wheel = _draw_wheel(labels, [colors[owners[t]] for t in order])
+    names, colors, owners = spin.names, spin.colors, spin.owners
+    wheel = _draw_wheel([names[owners[t]] for t in order], [colors[owners[t]] for t in order])
     step = 360 / n
-    slot = order.index(win_ticket)
-    target = -((slot + rng.uniform(0.25, 0.75)) * step) % 360
+    slot = order.index(spin.win_ticket)
+    target = -((slot + spin.rng.uniform(0.25, 0.75)) * step) % 360
     total = 360 * TURNS + target
     assert _under_pointer(n, total) == slot
 
-    winner = owners[win_ticket]
+    winner = owners[spin.win_ticket]
     held = sum(1 for o in owners if o == winner)
-    final = _frame(wheel, total, title, f"WINNER: {short(names[winner], 18)}", colors[winner],
+    final = _frame(wheel, total, spin.title, f"WINNER: {short(names[winner], 18)}", colors[winner],
                    f"{held} ticket{'' if held == 1 else 's'} out of {n}", winner=True)
+
+    def frames():
+        for k in range(SPIN_FRAMES + 1):
+            eased = 1 - (1 - k / SPIN_FRAMES) ** 3  # fast start, slow finish
+            angle = total * eased
+            owner = owners[order[_under_pointer(n, angle)]]
+            yield _frame(wheel, angle, spin.title, short(names[owner], 18), colors[owner])
+
+    return frames(), final
+
+
+def render_spin(owners: list, names: dict, colors: dict, win_ticket: int, title: str,
+                rng: random.Random) -> tuple[bytes, bytes]:
+    """One spin as a GIF, plus a PNG of where it stopped. Used if the video can't be made."""
+    frames, final = _spin(Spin(owners, names, colors, win_ticket, title, rng))
     pal = final.quantize(colors=128, method=Image.Quantize.MEDIANCUT)
-    frames, durations = [], []
-    for k in range(SPIN_FRAMES + 1):
-        eased = 1 - (1 - k / SPIN_FRAMES) ** 3  # fast start, slow finish
-        angle = total * eased
-        owner = owners[order[_under_pointer(n, angle)]]
-        frame = _frame(wheel, angle, title, short(names[owner], 18), colors[owner])
-        frames.append(frame.quantize(palette=pal, dither=Image.Dither.NONE))
-        durations.append(FRAME_MS)
-    frames.append(final.quantize(palette=pal, dither=Image.Dither.NONE))
-    durations.append(FINAL_MS)
+    images = [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in frames]
+    images.append(final.quantize(palette=pal, dither=Image.Dither.NONE))
+    durations = [FRAME_MS] * (len(images) - 1) + [FINAL_MS]
     gif = io.BytesIO()
-    frames[0].save(gif, format="GIF", save_all=True, append_images=frames[1:], duration=durations,
+    images[0].save(gif, format="GIF", save_all=True, append_images=images[1:], duration=durations,
                    loop=0, optimize=True)
     png = io.BytesIO()
     final.save(png, format="PNG", optimize=True)
     return gif.getvalue(), png.getvalue()
+
+
+# ---------------------------------------------------------------- the whole draw as one video
+
+HOLD_MS = 3000        # how long each winner stays on screen
+OPENING_MS = 3000
+CLOSING_MS = 6000
+
+
+class VideoError(Exception):
+    pass
+
+
+def ffmpeg_exe() -> str | None:
+    """The video encoder: the system's ffmpeg, or the copy that comes with the imageio-ffmpeg package."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def card(title: str, lines: list[str], footer: str = "") -> Image.Image:
+    """A plain card for the start and end of the video."""
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.text((W / 2, 70), title, font=_font(34), fill=WHITE, anchor="mm")
+    size = 26 if len(lines) <= 8 else 20 if len(lines) <= 14 else 16
+    y = 140
+    for line in lines:
+        d.text((W / 2, y), line, font=_font(size), fill=WHITE, anchor="mm")
+        y += size + 12
+    if footer:
+        d.text((W / 2, H - 40), footer, font=_font(18), fill=(170, 180, 190), anchor="mm")
+    return img
+
+
+def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) -> tuple[bytes, float]:
+    """Every spin, one after another, as an MP4. Returns (video, length in seconds).
+
+    Frames are streamed straight into the encoder, so memory stays low however long it is.
+    """
+    exe = ffmpeg_exe()
+    if not exe:
+        raise VideoError("no video encoder (ffmpeg) found")
+    frames_written = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "draw.mp4")
+        proc = subprocess.Popen(
+            [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+             "-r", f"{1000 / FRAME_MS:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "34",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+
+        def put(img: Image.Image, ms: int) -> None:
+            nonlocal frames_written
+            data = img.tobytes()
+            for _ in range(max(1, round(ms / FRAME_MS))):
+                proc.stdin.write(data)
+                frames_written += 1
+
+        try:
+            put(opening, OPENING_MS)
+            for spin in spins:
+                frames, final = _spin(spin)
+                for f in frames:
+                    put(f, FRAME_MS)
+                put(final, HOLD_MS)
+            put(closing, CLOSING_MS)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError) as e:
+            proc.kill()
+            raise VideoError(f"the video encoder stopped: {e}") from e
+        err = proc.stderr.read().decode(errors="replace")[-300:]
+        if proc.wait() != 0:
+            raise VideoError(f"the video encoder failed: {err}")
+        with open(out, "rb") as fh:
+            return fh.read(), frames_written * FRAME_MS / 1000
