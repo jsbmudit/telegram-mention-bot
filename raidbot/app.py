@@ -150,6 +150,12 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
         builder = builder.rate_limiter(AIORateLimiter(max_retries=3))
     if request is not None:  # used by tests to fake Telegram
         builder = builder.request(request).get_updates_request(request)
+    else:
+        # Telegram is sometimes slow to answer. The default 5 seconds is too short: a message
+        # Telegram did post could be taken as failed, so the bot never learns its ID and can't
+        # delete or replace it later. Uploads (raffle videos) get longer still.
+        builder = (builder.connect_timeout(15).read_timeout(30).write_timeout(30).pool_timeout(15)
+                   .media_write_timeout(180))
     app = builder.build()
     app.bot_data["cfg"] = cfg
     app.bot_data["db"] = Database(cfg.db_path)
