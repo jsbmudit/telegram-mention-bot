@@ -22,7 +22,10 @@ from .db import Database
 
 ROUND_MIN_RAIDS = 7
 ROUND_MIN_DAYS = 7
-ENTRY_PERCENT = 65  # the default; the server setting RAFFLE_ENTRY_PERCENT overrides it
+ENTRY_PERCENT = 65  # what's really checked (default); the server setting RAFFLE_ENTRY_PERCENT overrides it
+# What members are told, in the rules and everywhere else they can see. The real check
+# above is kept lower for now on purpose, so more people make it in while the group grows.
+RULES_PERCENT = 75
 DEFAULT_PRICE = 5
 DEFAULT_MAX_WINS = 3
 MAX_PRIZES = 30  # keeps a draw to a few minutes in the chat
@@ -61,7 +64,7 @@ def round_line(status: RoundStatus) -> str:
         return f"🎡 Round complete ({status.raids} raids): raffle coming up!"
     day = min(ROUND_MIN_DAYS, int(status.days) + 1)
     return (f"🎡 Raffle round: {min(status.raids, ROUND_MIN_RAIDS)} of {ROUND_MIN_RAIDS} raids · "
-            f"day {day} of {ROUND_MIN_DAYS}. Join {status.percent}% of the raids to enter.")
+            f"day {day} of {ROUND_MIN_DAYS}. Join {RULES_PERCENT}% of the raids to enter.")
 
 
 @dataclass
@@ -147,3 +150,39 @@ def results(people: list[Entry], draws: list[Draw]) -> list[tuple[Entry, int]]:
 
 def money(amount: float) -> str:
     return f"${amount:g}"
+
+
+def rules_html() -> str:
+    """The raffle rules for members (/rafflerules)."""
+    return "\n".join([
+        "🎡 <b>RAFFLE RULES</b>",
+        "",
+        "<b>Earn tickets</b>",
+        "Every raid you comment on earns points, and every point is one raffle ticket:",
+        "• 1 point per raid",
+        "• +1 if you comment within the first 10 minutes",
+        "• +1 for every 2 raids in a row",
+        "More tickets means a better chance to win.",
+        "",
+        "<b>Rounds</b>",
+        f"A round lasts at least {ROUND_MIN_DAYS} days and at least {ROUND_MIN_RAIDS} raids. When it's done, "
+        "the raffle is drawn live in the group and a new round starts with everyone at zero.",
+        "",
+        "<b>Who can enter</b>",
+        "• Register with /register (your X account and Verona address)",
+        f"• Comment on at least {RULES_PERCENT}% of the round's raids",
+        "• Ambassadors don't take part",
+        "",
+        "<b>Prizes</b>",
+        f"The prize pool is announced at each draw. Prizes are drawn one ticket at a time, "
+        f"{money(DEFAULT_PRICE)} each, and one person can win up to {DEFAULT_MAX_WINS} times "
+        f"({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}). Each win takes that ticket off the wheel. "
+        "Prizes are sent to your registered Verona address.",
+        "",
+        "<b>Fair draw</b>",
+        "Winners are picked by drand, a public random number that nobody controls, not even the admins. "
+        "Before each draw, the bot announces which drand number it will use. That number doesn't exist "
+        "yet, so nobody can know the winners in advance, and anyone can check the result afterwards.",
+        "",
+        "Check your points with /leaderboard.",
+    ])

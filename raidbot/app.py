@@ -24,7 +24,7 @@ from .h_raid import (
     TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, post_raid_update, raidall_cmd,
     refresh_ongoing_messages, tracking_job,
 )
-from .h_raffle import ambassador_cmd, raffle_button, raffle_cmd, round_job
+from .h_raffle import ambassador_cmd, raffle_button, raffle_cmd, rafflerules_cmd, round_job
 from .h_register import build_register_handler, me_cmd, register_in_group
 from .h_reports import (
     help_cmd, leaderboard_cmd, raidcsv_cmd, resetleaderboard_button, resetleaderboard_cmd, weekly_job,
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 GROUP_COMMANDS = [
     BotCommand("register", "Link your X account and Verona address"),
     BotCommand("leaderboard", "Leaderboard since the last reset"),
+    BotCommand("rafflerules", "How the raffle works"),
     BotCommand("all", "Admins: tag everyone"),
     BotCommand("raidall", "Admins: tag everyone and post the raid"),
     BotCommand("endraid", "Admins: end a raid early"),
@@ -63,6 +64,7 @@ GROUP_COMMANDS = [
 PRIVATE_COMMANDS = [
     BotCommand("register", "Link your X account and Verona address"),
     BotCommand("me", "See what you registered"),
+    BotCommand("rafflerules", "How the raffle works"),
     BotCommand("cancel", "Stop registering"),
     BotCommand("raidhelp", "All commands"),
 ]
@@ -183,6 +185,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CommandHandler("me", me_cmd, filters=private))
     app.add_handler(CommandHandler("backup", backup_cmd, filters=private | groups))
     app.add_handler(CommandHandler("leaderboard", leaderboard_cmd))
+    app.add_handler(CommandHandler("rafflerules", rafflerules_cmd))
     app.add_handler(CommandHandler("raidhelp", help_cmd))
     app.add_handler(CommandHandler("help", help_cmd, filters=private))  # no clash with other bots in private
     app.add_handler(CallbackQueryHandler(endraid_button, pattern=r"^endraid:\d+$"))

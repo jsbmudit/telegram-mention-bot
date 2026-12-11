@@ -16,7 +16,9 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from . import core, drand, raffle, wheel
-from .common import MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, safe_delete, tell_admin, tell_admin_id
+from .common import (
+    MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin, tell_admin_id,
+)
 from .utils import csv_safe
 
 log = logging.getLogger(__name__)
@@ -118,7 +120,8 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"<b>Raffle: {raffle.money(total)}</b>",
         f"{prizes} prizes of {raffle.money(price)}, max {max_wins} wins ({raffle.money(price * max_wins)}) per person.",
         f"Round: {status.raids} raids over {int(status.days)} days. To enter: joined at least "
-        f"{status.min_raids_to_enter} of them. Ambassadors are left out.",
+        f"{status.min_raids_to_enter} of them ({status.percent}%, the rules say {raffle.RULES_PERCENT}%). "
+        "Ambassadors are left out.",
         "",
         f"<b>In the draw: {len(people)} {'person' if len(people) == 1 else 'people'}, {tickets} tickets</b>",
         *_entry_lines(people, with_raids=True),
@@ -320,8 +323,8 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
         "",
         f"{raffle.money(total)} up for grabs: {prizes} prizes of {raffle.money(price)}. "
         f"Max {max_wins} wins ({raffle.money(price * max_wins)}) per person.",
-        f"In the draw: everyone who joined at least {status.min_raids_to_enter} of this round's "
-        f"{status.raids} raids. Every point is a ticket, and every win takes that ticket off the wheel.",
+        f"In the draw: everyone below joined enough of this round's {status.raids} raids. "
+        "Every point is a ticket, and every win takes that ticket off the wheel. Rules: /rafflerules",
         "",
         f"<b>{len(people)} {'person' if len(people) == 1 else 'people'}, {tickets} tickets</b>",
         *_entry_lines(people),
@@ -371,7 +374,7 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     if given < total:
         lines.append(f"{raffle.money(total - given)} wasn't won: everyone left had reached the max wins.")
     lines += ["", f"🎲 drand round #{rnd}",
-              f"A new round starts now. Join at least {status.percent}% of the raids to be in the next draw."]
+              f"A new round starts now. Join at least {raffle.RULES_PERCENT}% of the raids to be in the next draw."]
     text = "\n".join(lines)
     card = io.BytesIO()
     closing.save(card, format="PNG")
@@ -415,6 +418,15 @@ def winners_csv(winners: list[tuple[raffle.Entry, int]], price: float) -> bytes:
             e.name, core.x_profile_link(e.x_handle), e.wallet or "", n, f"{n * price:g}", e.tickets,
         )])
     return buf.getvalue().encode("utf-8-sig")
+
+
+async def rafflerules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """For everyone. In a group it disappears after a minute, like /leaderboard."""
+    msg = update.effective_message
+    if is_group(update):
+        await reply_temp(context, msg, raffle.rules_html(), MEDIUM)
+    else:
+        await msg.reply_text(raffle.rules_html(), parse_mode=ParseMode.HTML)
 
 
 # ---------------------------------------------------------------- ambassadors

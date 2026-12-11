@@ -231,6 +231,7 @@ HELP_TEXT = """<b>Raid bot commands</b>
 /me: see what you registered (private chat)
 /leaderboard: the leaderboard since the last reset
 Points: 1 per raid, +1 if you comment within 10 min, +1 for every 2 raids in a row
+/rafflerules: how the raffle works
 
 <b>Admins</b>: I answer your commands in a private chat, so press Start on me once.
 
@@ -274,7 +275,7 @@ Variables: {link} {xname} {xhandle} {xprofile}
 <b>Admins: raffle</b>
 /raffle 60: draw $60 in $5 tickets, max 3 wins each, live on a wheel (shows you who's in first)
 /raffle 50 5 2: $50 in $5 tickets, max 2 wins each
-A round needs 7+ days and 7+ raids. Entry: joined 65% of the round's raids. Points = tickets.
+A round needs 7+ days and 7+ raids. Points = tickets. Rules for members: /rafflerules
 /ambassador @name: leave someone out of raffles. /ambassador remove @name. /ambassador: list
 
 <b>Bot owner</b> (in a private chat with me)

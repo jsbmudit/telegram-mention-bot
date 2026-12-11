@@ -1642,6 +1642,18 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     await h.send(ALICE, "/leaderboard")
     assert "Round complete (7 raids)" in tg.texts()[-1]
 
+    # /rafflerules: for everyone, says 75% (the real check is 65%), and disappears after a minute.
+    tg.clear()
+    await h.send(ALICE, "/rafflerules")
+    rules = tg.of("sendMessage")[-1]
+    assert int(rules["chat_id"]) == chat_id and "RAFFLE RULES" in rules["text"]
+    assert "at least 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
+    soon = [d for d in db.due_deletes(time.time() + 61) if d["kind"] == "temp" and d["chat_id"] == chat_id]
+    assert any(d["delete_at"] > time.time() + 55 for d in soon)  # the rules go after a minute
+    tg.clear()
+    await h.dm(ALICE, "/rafflerules")
+    assert "RAFFLE RULES" in tg.texts()[-1]
+
     # Ambassadors: Bob is made one, then taken off again.
     tg.clear()
     await h.send(ADMIN, "/ambassador @bobby @nobody_here")
@@ -1662,6 +1674,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     ask = next(p for p in tg.of("sendMessage") if "<b>Raffle: $60</b>" in p["text"])
     assert int(ask["chat_id"]) == ADMIN["id"]
     assert "12 prizes of $5, max 3 wins ($15) per person" in ask["text"]
+    assert "joined at least 4 of them (65%, the rules say 75%)" in ask["text"]  # the admin sees the real numbers
     # Alice: 7 raids + 7 fast + 3 streak = 17 tickets. Bob: 5 raids + 2 streak = 7.
     assert "1. alice: 17 tickets (7 raids)" in ask["text"] and "2. bobby: 7 tickets (5 raids)" in ask["text"]
     assert "Only 6 prizes can be won" in ask["text"] and "$30 would be left over" in ask["text"]
@@ -1678,7 +1691,9 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     group_msgs = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
     intro = group_msgs[0]
     assert "RAFFLE TIME" in intro and "drand round #4242" in intro and "24 tickets" in intro
-    assert "joined at least 4 of this round's 7 raids" in intro
+    # The group is told the rules' 75%, never the real (lower) minimum.
+    assert "joined enough of this round's 7 raids" in intro and "/rafflerules" in intro
+    assert "4 of" not in intro and "65%" not in intro
     assert asked == [4242]
     # Only 6 prizes can be won (3 each). The first wheel has all 24 tickets, and each win takes one off.
     assert len(made) == 6

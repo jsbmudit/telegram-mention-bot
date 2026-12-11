@@ -51,6 +51,7 @@ def test_round_rules_and_minimum(tmp_path):
     s = raffle.round_status(db, CHAT)
     assert s.raids == 6 and not s.ready  # 8 days but only 6 raids
     assert "6 of 7 raids" in raffle.round_line(s) and "day 7 of 7" in raffle.round_line(s)
+    assert "Join 75% of the raids" in raffle.round_line(s) and s.percent == 65  # members see the rules' 75%
 
     db2, _ = setup(tmp_path, raids=9, days_ago=3, name="b")
     s2 = raffle.round_status(db2, CHAT)

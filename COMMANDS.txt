@@ -23,6 +23,11 @@ FOR EVERYONE
 /me
     (private chat with the bot) Shows the X account and Verona address you registered.
 
+/rafflerules
+    How the raffle works: how to earn tickets, rounds, who can enter,
+    prizes and how the draw is kept fair. In the group it disappears after
+    1 minute.
+
 /leaderboard
     The group's leaderboard, counting every raid since an admin last reset it
     (see /resetleaderboard). Shows the top 10.
@@ -249,6 +254,8 @@ Who's in the draw
     down (4 of 7, 5 of 8, 7 of 11). Ambassadors are left out. Every leaderboard
     point is one ticket. The share can be changed on the server
     (RAFFLE_ENTRY_PERCENT) when the group grows.
+    Members are told 75% (in /rafflerules, /leaderboard and the results).
+    The real 65% only shows in your private preview.
 
 /raffle 60
     Draws $60 in $5 tickets. One person can win at most 3 times ($15).
