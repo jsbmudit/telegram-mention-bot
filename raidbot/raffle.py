@@ -1,0 +1,188 @@
+"""Raffle rules, kept apart from Telegram so they can be tested.
+
+- A round is the time since the leaderboard was last reset (a raffle resets it).
+  It's complete once it has lasted at least 7 days AND had at least 7 raids.
+- Anyone registered in the group who joined at least 65% of the round's raids
+  (rounded down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors.
+  Their points are their tickets.
+- Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
+  wheel, and someone who has won the most a person can win has all their tickets taken off.
+- Winners come from a drand random number R. Tickets are numbered from 0 in the order
+  the entry list is posted (most tickets first, then by Telegram user ID), each person's
+  tickets together. For prize k (1, 2, ...): sha256("R:k") read as a number, modulo the
+  tickets left, is the index of the winning ticket in what's left.
+"""
+
+import hashlib
+import time
+from dataclasses import dataclass
+
+from . import core
+from .db import Database
+
+ROUND_MIN_RAIDS = 7
+ROUND_MIN_DAYS = 7
+ENTRY_PERCENT = 65  # what's really checked (default); the server setting RAFFLE_ENTRY_PERCENT overrides it
+# What members are told, in the rules and everywhere else they can see. The real check
+# above is kept lower for now on purpose, so more people make it in while the group grows.
+RULES_PERCENT = 75
+DEFAULT_PRICE = 5
+DEFAULT_MAX_WINS = 3
+MAX_PRIZES = 30  # keeps a draw to a few minutes in the chat
+
+
+@dataclass
+class RoundStatus:
+    since: float          # leaderboard reset time, 0 if never reset
+    started_at: float     # when the round began (the reset, or the first raid)
+    raids: int
+    days: float
+    ready: bool
+    min_raids_to_enter: int
+    percent: int = ENTRY_PERCENT
+
+
+def min_raids_to_enter(raids: int, percent: int = ENTRY_PERCENT) -> int:
+    return max(1, raids * percent // 100)  # rounded down. 65%: 4 of 7, 5 of 8, 7 of 11
+
+
+def round_status(db: Database, chat_id: int, now: float | None = None,
+                 percent: int = ENTRY_PERCENT) -> RoundStatus:
+    now = now or time.time()
+    group = db.get_group(chat_id)
+    since = group["lb_reset_at"] if group else 0
+    raids = db.raids_since(chat_id, since)
+    started = since or (raids[0]["started_at"] if raids else now)
+    days = max(0.0, now - started) / 86400
+    ready = len(raids) >= ROUND_MIN_RAIDS and days >= ROUND_MIN_DAYS
+    return RoundStatus(since, started, len(raids), days, ready, min_raids_to_enter(len(raids), percent), percent)
+
+
+def round_line(status: RoundStatus) -> str:
+    """One line about the round, for the leaderboard."""
+    if status.ready:
+        return f"🎡 Round complete ({status.raids} raids): raffle coming up!"
+    day = min(ROUND_MIN_DAYS, int(status.days) + 1)
+    return (f"🎡 Raffle round: {min(status.raids, ROUND_MIN_RAIDS)} of {ROUND_MIN_RAIDS} raids · "
+            f"day {day} of {ROUND_MIN_DAYS}. Join {RULES_PERCENT}% of the raids to enter.")
+
+
+@dataclass
+class Entry:
+    user_id: int
+    name: str        # Telegram username or name, never pinging
+    tickets: int
+    raids: int
+    x_handle: str | None
+    wallet: str | None
+
+
+def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
+    """Everyone in the draw, most tickets first. Registered members of the group who joined
+    enough of the round's raids, except ambassadors."""
+    rows = {r["user_id"]: r for r in core.leaderboard(db, chat_id, status.since)}
+    ambassadors = db.ambassadors(chat_id)
+    out = []
+    for m in db.list_members(chat_id):
+        uid = m["user_id"]
+        if uid is None or not m["registered"] or uid in ambassadors or uid not in rows:
+            continue
+        r = rows[uid]
+        if r["raids"] < status.min_raids_to_enter or r["points"] < 1:
+            continue
+        out.append(Entry(uid, m["username"] or m["name"] or "member", r["points"], r["raids"],
+                         m["x_handle"], m["wallet"]))
+    out.sort(key=lambda e: (-e.tickets, e.user_id))
+    return out
+
+
+def prize_capacity(people: list[Entry], max_wins: int) -> int:
+    """How many prizes can be won at most: nobody wins more than max_wins or more than their tickets."""
+    return sum(min(e.tickets, max_wins) for e in people)
+
+
+@dataclass
+class Draw:
+    prize_no: int
+    user_id: int
+    ticket: int              # index of the winning ticket among those left
+    pool: list[int]          # owner of each ticket left on the wheel for this spin
+    held: int                # winner's tickets on the wheel for this spin
+    total: int               # all tickets on the wheel for this spin
+
+
+def ticket_pool(people: list[Entry]) -> list[int]:
+    return [e.user_id for e in people for _ in range(e.tickets)]
+
+
+def pick(randomness: str, prize_no: int, tickets_left: int) -> int:
+    digest = hashlib.sha256(f"{randomness}:{prize_no}".encode()).hexdigest()
+    return int(digest, 16) % tickets_left
+
+
+def draw(people: list[Entry], randomness: str, prizes: int, max_wins: int) -> list[Draw]:
+    """All the draws, decided up front from the random number. Stops early if the wheel runs out."""
+    pool = ticket_pool(people)
+    wins: dict[int, int] = {}
+    out = []
+    for k in range(1, prizes + 1):
+        if not pool:
+            break
+        idx = pick(randomness, k, len(pool))
+        uid = pool[idx]
+        out.append(Draw(k, uid, idx, list(pool), pool.count(uid), len(pool)))
+        del pool[idx]
+        wins[uid] = wins.get(uid, 0) + 1
+        if wins[uid] >= max_wins:
+            pool = [u for u in pool if u != uid]
+    return out
+
+
+def results(people: list[Entry], draws: list[Draw]) -> list[tuple[Entry, int]]:
+    """(entry, wins) for each winner, most wins first, then in entry order."""
+    by_id = {e.user_id: e for e in people}
+    wins: dict[int, int] = {}
+    for d in draws:
+        wins[d.user_id] = wins.get(d.user_id, 0) + 1
+    order = {e.user_id: i for i, e in enumerate(people)}
+    return sorted(((by_id[u], n) for u, n in wins.items()), key=lambda x: (-x[1], order[x[0].user_id]))
+
+
+def money(amount: float) -> str:
+    return f"${amount:g}"
+
+
+def rules_html() -> str:
+    """The raffle rules for members (/rafflerules)."""
+    return "\n".join([
+        "🎡 <b>RAFFLE RULES</b>",
+        "",
+        "<b>Earn tickets</b>",
+        "Every raid you comment on earns points, and every point is one raffle ticket:",
+        "• 1 point per raid",
+        "• +1 if you comment within the first 10 minutes",
+        "• +1 for every 2 raids in a row",
+        "More tickets means a better chance to win.",
+        "",
+        "<b>Rounds</b>",
+        f"A round lasts at least {ROUND_MIN_DAYS} days and at least {ROUND_MIN_RAIDS} raids. When it's done, "
+        "the raffle is drawn live in the group and a new round starts with everyone at zero.",
+        "",
+        "<b>Who can enter</b>",
+        "• Register with /register (your X account and Verona address)",
+        f"• Comment on at least {RULES_PERCENT}% of the round's raids",
+        "• Ambassadors are not eligible for the raffle",
+        "",
+        "<b>Prizes</b>",
+        f"The prize pool is announced at each draw. Prizes are drawn one ticket at a time, "
+        f"{money(DEFAULT_PRICE)} each, and one person can win up to {DEFAULT_MAX_WINS} times "
+        f"({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}). Each win takes that ticket off the wheel. "
+        "Prizes are sent to your registered Verona address.",
+        "",
+        "<b>Fair draw</b>",
+        "Winners are picked by drand, a public random number that nobody controls, not even the admins. "
+        "Before each draw, the bot announces which drand number it will use. That number doesn't exist "
+        "yet, so nobody can know the winners in advance, and anyone can check the result afterwards.",
+        "",
+        "Check your points with /leaderboard.",
+    ])

@@ -163,9 +163,9 @@ def test_leaderboard_points_and_streaks(tmp_path):
     assert out[4] == core.SUMMARY_CSV_HEADER
     people = out[5:]
     assert [p[1] for p in people] == ["u1", "u2", "u3", "Carol"]
-    assert people[0] == ["1", "u1", "https://x.com/x1", wallet(1), "yes", "11", "7", "1", "3", "2", "5", "43m 00s"]
+    assert people[0] == ["1", "u1", "https://x.com/x1", wallet(1), "yes", "11", "7", "1", "3", "2", "5", "43m 00s", "no"]
     assert people[1][:3] == ["2", "u2", "https://x.com/x2"] and people[1][5] == "2"
-    assert people[2] == ["", "u3", "https://x.com/x3", wallet(3), "yes", "0", "0", "0", "0", "0", "0", ""]
+    assert people[2] == ["", "u3", "https://x.com/x3", wallet(3), "yes", "0", "0", "0", "0", "0", "0", "", "no"]
     assert people[3][:5] == ["", "Carol", "", "", "no"]
 
     # After a reset, only raids started since then count: u1 has raids 7 and 8 (one run of 2).

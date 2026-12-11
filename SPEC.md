@@ -155,7 +155,28 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - The streak shown is the run someone is on right now. Ties are broken by streak, then by average reply time.
 - `/leaderboard` shows the top 10, how many raids count, and the scoring.
 - Every Monday (UTC) the leaderboard is posted in the group, and admins privately get the `/raidcsv summary` file with Verona addresses, for rewards.
+- `/resetleaderboard 4` (admin): counts the leaderboard and the raffle round from raid #4 onwards (for leaving out test raids). Same confirmation; the admin gets the current standings first; nothing is deleted.
 - `/resetleaderboard` (admin): asks the admin privately to confirm with buttons. On "Yes, reset", the admin gets the final standings as a CSV, then the leaderboard starts from zero. Nothing is deleted; past raids stay in `/raidcsv all`. A raid running at the time of the reset doesn't count on the new leaderboard.
+
+## 9b. Raffle
+
+- **Rounds.** A round is the time since the leaderboard was last reset. It's complete once it has lasted at least 7 days *and* had at least 7 raids: 7 days if raids are frequent, longer if they aren't.
+- When a round is complete, the bot tells the group's admins once, privately (checked every hour). `/leaderboard` also shows the round's progress ("5 of 7 raids · day 4 of 7") or that it's complete.
+- **Who's in.** Registered members of the group who joined at least 65% of the round's raids, rounded down (4 of 7, 5 of 8, 7 of 11). The share is the server setting `RAFFLE_ENTRY_PERCENT` (default 65).
+- **What members are told.** The rules say 75%. The lower real check is on purpose while the group grows, so it's never shown to members: `/rafflerules`, the round line on `/leaderboard`, the results and `/raidhelp` say 75%, and the draw announcement says the people listed "joined enough" of the round's raids. Only the admin's private preview shows the real minimum.
+- **`/rafflerules`** (everyone): the raffle rules. In a group it disappears after 1 minute, like `/leaderboard`; in a private chat it stays. Ambassadors are left out. Every leaderboard point is one ticket. Winners of the last raffle can win again.
+- **`/raffle 60`** (admin): $60 in $5 tickets, max 3 wins ($15) per person. `/raffle 50 5 2` sets the amount, ticket price and max wins. At most 30 prizes per draw. It won't run while a raid is running, before the round is complete, or if nobody qualifies.
+- The admin first sees privately who's in, with tickets, and how many prizes can actually be won (if everyone left has hit the max, the rest isn't won). Nothing is posted until they press "Start the draw".
+- **The draw**, live in the group:
+  1. The bot posts who's in, with their tickets, and the drand round it will use: a public random number (drand quicknet, a new one every 3 seconds) that doesn't exist yet.
+  2. When that number comes out, every winner is decided from it. The raffle is saved and the leaderboard resets (a new round starts), before the show, so the result stands even if the bot restarts.
+  3. Live spins, one message per prize. Every ticket is its own thin slice with its owner's name, scattered around the wheel in its owner's colour. It blurs a little while spinning fast and slows down to stop on the winner. The bar under the wheel shows whose ticket is passing the arrow, then the winner and their tickets ("11 tickets out of 98"). Each win takes that ticket off the wheel; someone who reaches the max wins has all their tickets taken off. If fewer prizes can be won than the amount allows, the wheel counts only those ("Prize 1 of 6"). Each spin is a short video clip; once it has played it's swapped for a still of the result, so it doesn't replay forever. The next spin is made while one is on screen.
+  4. The replay: the spin clips are joined (no re-drawing, so it's quick) into one video with an opening card and a winners card, for anyone who missed it. Once it's posted, the separate spin messages are deleted, so the chat keeps the entry list, the replay and the results. If video can't be made on the server, the spins are GIFs, there's no replay, and they stay.
+  5. The winners card (an image) with the results as its caption: each winner's wins, amount and starting tickets, the total, anything not won, and the drand round.
+  6. The admin who started it privately gets the winners CSV (Telegram username, X profile, Verona address, wins, amount, tickets) and the round's final leaderboard CSV.
+- If drand can't be reached, the draw is called off and nothing changes. The bot never falls back to its own random numbers.
+- **Checking a draw.** Tickets are numbered from 0 in the order of the posted list (most tickets first; each person's tickets together). For prize k, take drand's randomness R for that round (hex), compute sha256 of the text "R:k", read it as a number, and take it modulo the tickets left: that's the winning ticket among those left. Remove it (and all of a person's tickets once they reach the max) before the next prize. Every raffle is stored with its drand round, randomness, entries and winners.
+- **`/ambassador @name`** (admin): leaves someone out of raffles. They still earn points and show on the leaderboard. `/ambassador remove @name` undoes it, `/ambassador` on its own lists them. Replying `/ambassador` to someone's message works too. The summary CSV has an "ambassador" column.
 
 ## 10. X feed
 
