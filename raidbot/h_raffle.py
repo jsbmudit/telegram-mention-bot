@@ -6,6 +6,7 @@ import html
 import io
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -30,7 +31,8 @@ _USERNAME_RE = re.compile(r"@([A-Za-z0-9_]{4,32})")
 PLAY_WAIT = 1.0
 PLAY_EXTRA = 1.5
 GAP_SECONDS = 2.5  # pause between spins
-MAX_LISTED = 40  # entries listed by name in the group; the rest are counted
+PREVIEW_LISTED = 100  # people listed by name in the admin's preview; the rest are counted
+MESSAGE_LIMIT = 3800  # Telegram allows 4096 characters per message; keep some room
 
 USAGE = ("Usage: /raffle 60\n"
          "That's $60 in $5 tickets, max 3 wins per person.\n"
@@ -41,12 +43,18 @@ def _running(context: ContextTypes.DEFAULT_TYPE) -> set:
     return context.bot_data.setdefault("raffles_running", set())
 
 
+MAX_TOTAL = 10000  # dollars in one draw
+
+
 def _number(text: str) -> float | None:
+    """A dollar amount like 60, $60 or 2.5, rounded to cents; None if it isn't one."""
     try:
         value = float(text.strip().lstrip("$"))
     except ValueError:
         return None
-    return value if value > 0 else None
+    if not math.isfinite(value) or value <= 0 or value > MAX_TOTAL:
+        return None
+    return round(value, 2)
 
 
 def parse_args(args: list[str]) -> tuple[float, float, int] | str:
@@ -58,8 +66,10 @@ def parse_args(args: list[str]) -> tuple[float, float, int] | str:
     max_wins = args[2] if len(args) > 2 else str(raffle.DEFAULT_MAX_WINS)
     if total is None or price is None or not max_wins.isdigit() or int(max_wins) < 1:
         return USAGE
+    if price < 0.01:
+        return USAGE
     prizes = total / price
-    if abs(prizes - round(prizes)) > 1e-9:
+    if abs(prizes - round(prizes)) > 1e-6:
         return f"{raffle.money(total)} doesn't split into {raffle.money(price)} tickets. Try {raffle.money(price * max(1, int(prizes)))}."
     if round(prizes) > raffle.MAX_PRIZES:
         return f"That's {round(prizes)} prizes. The most in one draw is {raffle.MAX_PRIZES}."
@@ -86,14 +96,28 @@ def _blocked(db, chat_id: int, context) -> str | None:
     return None
 
 
-def _entry_lines(people: list[raffle.Entry], with_raids: bool = False) -> list[str]:
+def _entry_lines(people: list[raffle.Entry], with_raids: bool = False, limit: int | None = None) -> list[str]:
     lines = []
-    for i, e in enumerate(people[:MAX_LISTED], 1):
+    for i, e in enumerate(people[:limit] if limit else people, 1):
         extra = f" ({e.raids} of {e.counted} raids)" if with_raids else ""
         lines.append(f"{i}. {html.escape(e.name)}: {e.tickets} ticket{'' if e.tickets == 1 else 's'}{extra}")
-    if len(people) > MAX_LISTED:
-        lines.append(f"and {len(people) - MAX_LISTED} more")
+    if limit and len(people) > limit:
+        lines.append(f"and {len(people) - limit} more")
     return lines
+
+
+def split_message(lines: list[str], limit: int = MESSAGE_LIMIT) -> list[str]:
+    """Join lines into as few messages as fit Telegram's length limit, never splitting a line."""
+    out, current = [], ""
+    for line in lines:
+        if current and len(current) + 1 + len(line) > limit:
+            out.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    if current:
+        out.append(current)
+    return out
 
 
 async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -103,14 +127,14 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     parsed = parse_args(context.args or [])
     if isinstance(parsed, str):
-        await tell_admin(context, msg, html.escape(parsed, quote=False))
+        await tell_admin(context, msg, html.escape(parsed, quote=False), private_only=True)
         return
     total, price, max_wins = parsed
     db = get_db(context)
     db.ensure_group(msg.chat_id, update.effective_chat.title)
     problem = _blocked(db, msg.chat_id, context)
     if problem:
-        await tell_admin(context, msg, problem)
+        await tell_admin(context, msg, problem, private_only=True)  # may mention the real minimum
         return
     status = raffle.round_status(db, msg.chat_id, percent=get_cfg(context).raffle_entry_percent)
     people = raffle.entries(db, msg.chat_id, status)
@@ -125,7 +149,7 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         "Ambassadors are left out.",
         "",
         f"<b>In the draw: {len(people)} {'person' if len(people) == 1 else 'people'}, {tickets} tickets</b>",
-        *_entry_lines(people, with_raids=True),
+        *_entry_lines(people, with_raids=True, limit=PREVIEW_LISTED),
     ]
     can_win = raffle.prize_capacity(people, max_wins)
     if can_win < prizes:
@@ -135,10 +159,11 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                   f"{max(1, round(min(prizes, can_win) * (wheel.SPIN_SECONDS + wheel.HOLD_MS / 1000 + PLAY_EXTRA + GAP_SECONDS) / 60))} min). "
                   "When it's done, a new round starts."]
     buttons = InlineKeyboardMarkup([[
-        InlineKeyboardButton("Start the draw", callback_data=f"raffle:go:{msg.chat_id}:{total:g}:{price:g}:{max_wins}"),
+        InlineKeyboardButton("Start the draw",
+                             callback_data=f"raffle:go:{msg.chat_id}:{total:.2f}:{price:.2f}:{max_wins}"),
         InlineKeyboardButton("Cancel", callback_data="raffle:no"),
     ]])
-    await tell_admin(context, msg, "\n".join(lines), MEDIUM, reply_markup=buttons)
+    await tell_admin(context, msg, "\n".join(lines), MEDIUM, private_only=True, reply_markup=buttons)
 
 
 async def raffle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -151,7 +176,7 @@ async def raffle_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         except TelegramError:
             pass
         return
-    chat_id, total, price, max_wins = int(parts[2]), float(parts[3]), float(parts[4]), int(parts[5])
+    chat_id, total, price, max_wins = int(parts[2]), round(float(parts[3]), 2), round(float(parts[4]), 2), int(parts[5])
     if not await is_admin(context, chat_id, user_id=query.from_user.id):
         await query.answer("Only admins can start a raffle.", show_alert=True)
         return
@@ -221,9 +246,9 @@ def _video_cards(people, winners, draws, total: float, price: float, max_wins: i
         f"{len(people)} {'person' if len(people) == 1 else 'people'} · {tickets} tickets",
     ], f"drand round #{rnd}")
     lines = [f"{wheel.short(e.name, 16)}: {n} win{'' if n == 1 else 's'} = {raffle.money(n * price)}"
-             for e, n in winners[:18]]
-    if len(winners) > 18:
-        lines.append(f"and {len(winners) - 18} more")
+             for e, n in winners[:wheel.CARD_LINES - 1]]
+    if len(winners) > wheel.CARD_LINES - 1:
+        lines.append(f"and {len(winners) - (wheel.CARD_LINES - 1)} more")
     closing = wheel.card("WINNERS", lines, "Congrats to all the winners!")
     return opening, closing
 
@@ -260,15 +285,15 @@ async def _show_spins(context, chat_id: int, draws, names, colors, price: float,
                     )
                 except TelegramError as e:
                     log.info("Couldn't swap the wheel for its result: %s", e)
-                    ids.append((await _send(context, chat_id, result)).message_id)
+                    ids.append(await _send_quiet(context, chat_id, result))
             else:
-                ids.append((await _send(context, chat_id, result)).message_id)
+                ids.append(await _send_quiet(context, chat_id, result))
         except TelegramError as e:
             log.warning("Couldn't post raffle spin %s in chat %s: %s", d.prize_no, chat_id, e)
-            ids.append((await _send(context, chat_id, result)).message_id)
+            ids.append(await _send_quiet(context, chat_id, result))
         clips.append(clip)
         await asyncio.sleep(GAP_SECONDS)
-    return ids, (clips if clips and all(clips) else None)
+    return [i for i in ids if i], (clips if clips and all(clips) else None)
 
 
 async def _post_replay(context, chat_id: int, clips: list[bytes], opening, closing, spin_ids: list[int]) -> bool:
@@ -309,6 +334,15 @@ async def _send(context, chat_id: int, text: str):
     return await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
 
 
+async def _send_quiet(context, chat_id: int, text: str) -> int | None:
+    """Send, and if it fails just log it: used where one failed message mustn't stop the draw."""
+    try:
+        return (await _send(context, chat_id, text)).message_id
+    except TelegramError as e:
+        log.warning("Couldn't post in chat %s: %s", chat_id, e)
+        return None
+
+
 async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, price: float,
                 max_wins: int, started_by: int) -> None:
     db = get_db(context)
@@ -316,10 +350,11 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     people = raffle.entries(db, chat_id, status)
     prizes = round(total / price)
     tickets = sum(e.tickets for e in people)
-    rnd = drand.future_round()
+    rnd = drand.future_round(ahead=30)
 
     # 1. Who's in, and which public random number will decide it, before that number exists.
-    await _send(context, chat_id, "\n".join([
+    #    The whole list is posted (over several messages if needed), so anyone can check the draw.
+    lines = [
         "🎡 <b>RAFFLE TIME</b> 🎡",
         "",
         f"{raffle.money(total)} up for grabs: {prizes} prizes of {raffle.money(price)}. "
@@ -332,7 +367,14 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
         "",
         f"🎲 The winners come from drand round #{rnd}, a public random number that doesn't exist yet. "
         f"Anyone can check it: {drand.round_url(rnd)}",
-    ]))
+    ]
+    for part in split_message(lines):
+        await _send(context, chat_id, part)
+    if time.time() >= drand.round_time(rnd) - 2:
+        # Telegram held the announcement so long that the number may already be out: start again.
+        await _send(context, chat_id, "⚠️ Telegram was too slow posting the list, so the draw is off. "
+                                      "Nothing has changed. An admin can run /raffle again.")
+        return
 
     try:
         randomness = await drand.fetch_round(rnd)
@@ -342,30 +384,40 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
                                       "Nothing has changed. An admin can run /raffle again in a few minutes.")
         return
 
-    # 2. Everything is decided now, from that number. Save it and start the next round
-    #    before the show, so the result stands even if the bot restarts mid-draw.
+    # 2. Everything is decided now, from that number. Save it and start the next round before the
+    #    show. If the bot stops before the results are out, it posts them when it's back.
     draws = raffle.draw(people, randomness, prizes, max_wins)
     winners = raffle.results(people, draws)
     standings = core.summary_csv(db, chat_id, *_standings(db, chat_id, status))
     now = time.time()
-    db.save_raffle(
+    raffle_id = db.save_raffle(
         chat_id=chat_id, drawn_at=now, round_since=status.since, raids=status.raids, total=total, price=price,
         max_wins=max_wins, drand_round=rnd, randomness=randomness,
-        entries_json=json.dumps([[e.user_id, e.tickets] for e in people]),
+        entries_json=json.dumps([[e.user_id, e.tickets, e.name] for e in people]),
         winners_json=json.dumps([[d.prize_no, d.user_id] for d in draws]), started_by=started_by,
     )
     db.set_group(chat_id, "lb_reset_at", now)
 
     # 3. The show: live spins one by one. Then the spins are joined into one video for anyone
     #    who missed it, and the separate spin messages are removed so the chat stays clean.
-    names = {e.user_id: e.name for e in people}
-    colors = {e.user_id: wheel.PALETTE[i % len(wheel.PALETTE)] for i, e in enumerate(people)}
-    opening, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
-    spin_ids, clips = await _show_spins(context, chat_id, draws, names, colors, price, randomness) if draws else ([], None)
-    if clips:
-        await _post_replay(context, chat_id, clips, opening, closing, spin_ids)
+    #    Whatever goes wrong here, the results below still go out.
+    try:
+        names = {e.user_id: e.name for e in people}
+        colors = {e.user_id: wheel.PALETTE[i % len(wheel.PALETTE)] for i, e in enumerate(people)}
+        opening, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
+        spin_ids, clips = await _show_spins(context, chat_id, draws, names, colors, price, randomness) \
+            if draws else ([], None)
+        if clips:
+            await _post_replay(context, chat_id, clips, opening, closing, spin_ids)
+    except Exception:
+        log.exception("The raffle show in chat %s stopped early; posting the results anyway", chat_id)
 
     # 4. The results, and the details for paying the winners, privately to the admin.
+    await _post_results(context, raffle_id, chat_id, people, draws, winners, total, price, max_wins, rnd,
+                        started_by, now, standings)
+
+
+def _results_text(winners, draws, total: float, price: float, rnd: int) -> str:
     given = len(draws) * price
     lines = ["🏆 <b>RAFFLE RESULTS</b> 🏆", ""]
     for e, n in winners:
@@ -376,31 +428,86 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
         lines.append(f"{raffle.money(total - given)} wasn't won: everyone left had reached the max wins.")
     lines += ["", f"🎲 drand round #{rnd}",
               f"A new round starts now. Join at least {raffle.RULES_PERCENT}% of the raids to be in the next draw."]
-    text = "\n".join(lines)
+    return "\n".join(lines)
+
+
+async def _post_results(context, raffle_id: int, chat_id: int, people, draws, winners, total: float, price: float,
+                        max_wins: int, rnd: int, started_by: int | None, drawn_at: float,
+                        standings: bytes | None = None, note: str | None = None) -> None:
+    """The winners card with the results, then the files for paying the winners, privately to the
+    admin who started it. Marked as sent, so it's never posted twice."""
+    db = get_db(context)
+    text = _results_text(winners, draws, total, price, rnd)
+    if note:
+        text = note + "\n\n" + text
+    _, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
     card = io.BytesIO()
     closing.save(card, format="PNG")
+    posted = False
     try:  # the winners card, with the results as its caption when they fit (Telegram allows 1024 characters)
         await context.bot.send_photo(chat_id, card.getvalue(), caption=text if len(text) <= 1000 else None,
                                      parse_mode=ParseMode.HTML)
+        posted = True
         if len(text) > 1000:
-            await _send(context, chat_id, text)
+            for part in split_message(text.split("\n")):
+                await _send_quiet(context, chat_id, part)
     except TelegramError as e:
         log.warning("Couldn't post the winners card in chat %s: %s", chat_id, e)
-        await _send(context, chat_id, text)
+        for part in split_message(text.split("\n")):
+            posted = bool(await _send_quiet(context, chat_id, part)) or posted
+    if posted:
+        db.mark_raffle_results_sent(raffle_id)
+    else:  # tried again within the hour
+        log.warning("Raffle %s: the results couldn't be posted in chat %s; will try again", raffle_id, chat_id)
 
     group = db.get_group(chat_id)
     title = (group["title"] if group and group["title"] else "your group")
     name = title.replace(" ", "_")[:40]
-    day = time.strftime("%Y-%m-%d", time.gmtime(now))
-    for data, filename, caption in (
-        (winners_csv(winners, price), f"{name}_raffle_winners_{day}.csv",
-         f"Raffle winners in {title}: what to pay and where. Total {raffle.money(given)}."),
-        (standings, f"{name}_leaderboard_until_{day}.csv", f"Final leaderboard of the round in {title}."),
-    ):
-        try:
-            await context.bot.send_document(started_by, InputFile(data, filename=filename), caption=caption)
-        except TelegramError as e:
-            log.info("Couldn't send raffle files to admin %s: %s", started_by, e)
+    day = time.strftime("%Y-%m-%d", time.gmtime(drawn_at))
+    files = [(winners_csv(winners, price), f"{name}_raffle_winners_{day}.csv",
+              f"Raffle winners in {title}: what to pay and where. Total {raffle.money(len(draws) * price)}.")]
+    if standings:
+        files.append((standings, f"{name}_leaderboard_until_{day}.csv", f"Final leaderboard of the round in {title}."))
+    for admin_id in [started_by] if started_by else [a for a in await admin_ids(context, chat_id) if a != context.bot.id]:
+        for data, filename, caption in files:
+            try:
+                await context.bot.send_document(admin_id, InputFile(data, filename=filename), caption=caption)
+            except TelegramError as e:
+                log.info("Couldn't send raffle files to admin %s: %s", admin_id, e)
+
+
+def rebuild(db, row) -> tuple[list[raffle.Entry], list[raffle.Draw], list]:
+    """A saved raffle's entries, draws and winners, worked out again from its drand number."""
+    people = []
+    for item in json.loads(row["entries_json"]):
+        uid, tickets = item[0], item[1]
+        user = db.get_user(uid)
+        name = item[2] if len(item) > 2 else ((user["username"] or user["first_name"]) if user else None)
+        people.append(raffle.Entry(uid, name or "member", tickets, 0,
+                                   user["x_handle"] if user else None, user["wallet"] if user else None))
+    draws = raffle.draw(people, row["randomness"], round(row["total"] / row["price"]), row["max_wins"])
+    return people, draws, raffle.results(people, draws)
+
+
+async def finish_interrupted_raffles(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """If the bot stopped in the middle of a draw, its results were never posted. Post them now:
+    the winners were already decided and saved, so they're worked out again exactly the same."""
+    db = get_db(context)
+    for row in db.raffles_without_results():
+        if row["chat_id"] in _running(context):
+            continue  # being drawn right now
+        people, draws, winners = rebuild(db, row)
+        if [[d.prize_no, d.user_id] for d in draws] != json.loads(row["winners_json"]):
+            log.error("Raffle %s: the saved winners don't match a fresh draw; not posting", row["id"])
+            db.mark_raffle_results_sent(row["id"])
+            continue
+        log.info("Posting the results of raffle %s, which was interrupted", row["id"])
+        await _post_results(
+            context, row["id"], row["chat_id"], people, draws, winners, row["total"], row["price"], row["max_wins"],
+            row["drand_round"], row["started_by"], row["drawn_at"],
+            note="The live draw was cut short (the bot restarted), but the winners were already decided. "
+                 "Here are the results:",
+        )
 
 
 def _standings(db, chat_id: int, status: raffle.RoundStatus):
@@ -416,7 +523,7 @@ def winners_csv(winners: list[tuple[raffle.Entry, int]], price: float) -> bytes:
     w.writerow(WINNERS_CSV_HEADER)
     for e, n in winners:
         w.writerow([csv_safe(v) for v in (
-            e.name, core.x_profile_link(e.x_handle), e.wallet or "", n, f"{n * price:g}", e.tickets,
+            e.name, core.x_profile_link(e.x_handle), e.wallet or "", n, raffle.money(n * price)[1:], e.tickets,
         )])
     return buf.getvalue().encode("utf-8-sig")
 
@@ -440,6 +547,11 @@ async def rafflerules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     db.set_state(key, str(sent.message_id))
     if previous and not await safe_delete(context, msg.chat_id, int(previous)):
         log.warning("Couldn't remove the earlier raffle rules (message %s) in chat %s", previous, msg.chat_id)
+        try:  # at least shrink the old copy to a pointer to the new one
+            await context.bot.edit_message_text("📌 The raffle rules are in the newer message below.",
+                                                chat_id=msg.chat_id, message_id=int(previous))
+        except TelegramError:
+            pass
 
 
 # ---------------------------------------------------------------- ambassadors
@@ -487,7 +599,9 @@ async def ambassador_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 # ---------------------------------------------------------------- round complete
 
 async def round_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every hour. Once a round is complete, tells the group's admins privately, once."""
+    """Runs every hour. Once a round is complete, tells the group's admins privately, once.
+    Also posts the results of any raffle that was cut short."""
+    await finish_interrupted_raffles(context)
     db = get_db(context)
     for group in db.all_groups():
         chat_id = group["chat_id"]

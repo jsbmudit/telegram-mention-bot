@@ -213,12 +213,16 @@ def ffmpeg_exe() -> str | None:
         return None
 
 
+CARD_LINES = 13  # most lines that fit on a card between the title and the footer
+
+
 def card(title: str, lines: list[str], footer: str = "") -> Image.Image:
-    """A plain card for the start and end of the video."""
+    """A plain card for the start and end of the video. Shows at most CARD_LINES lines."""
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     d.text((W / 2, 70), title, font=_font(34), fill=WHITE, anchor="mm")
-    size = 26 if len(lines) <= 8 else 20 if len(lines) <= 14 else 16
+    lines = lines[:CARD_LINES]
+    size = 26 if len(lines) <= 8 else 20
     y = 140
     for line in lines:
         d.text((W / 2, y), line, font=_font(size), fill=WHITE, anchor="mm")

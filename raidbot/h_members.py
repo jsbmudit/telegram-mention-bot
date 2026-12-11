@@ -210,21 +210,23 @@ async def removeuser_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await tell_admin(context, msg, f"Removed {removed} from the tag list.")
 
 
-INACTIVE_LIST_LIMIT = 100
-
-
-def _people(people: list[dict], now: float, with_last: bool = False) -> str:
-    """Names for the admin's private list. Tapping one opens their profile; nobody is notified."""
-    parts = []
-    for p in people[:INACTIVE_LIST_LIMIT]:
+def _people(people: list[dict], now: float, with_last: bool = False, per_line: int = 1500) -> list[str]:
+    """Names for the admin's private list, as lines of comma-separated names (each line well under
+    Telegram's limit). Tapping a name opens their profile; in a private chat nobody is notified."""
+    lines, current = [], ""
+    for p in people:
         name = mention_html(p["user_id"], p["username"], p["name"]) if (p["user_id"] or p["username"]) \
             else html.escape(p["name"] or "member")
         if with_last:
             name += f" (last raid {int((now - p['last']) // 86400)}d ago)" if p["last"] else " (never)"
-        parts.append(name)
-    if len(people) > INACTIVE_LIST_LIMIT:
-        parts.append(f"and {len(people) - INACTIVE_LIST_LIMIT} more")
-    return ", ".join(parts)
+        if current and len(current) + 2 + len(name) > per_line:
+            lines.append(current + ",")
+            current = name
+        else:
+            current = f"{current}, {name}" if current else name
+    if current:
+        lines.append(current)
+    return lines
 
 
 async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -242,7 +244,8 @@ async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     skip = set(await admin_ids(context, msg.chat_id)) | {context.bot.id}
     found = core.inactive_members(db, msg.chat_id, now - days * 86400, skip)
     if not found["raids"]:
-        await tell_admin(context, msg, f"There were no raids in the last {days} days, so there's nothing to go on.")
+        await tell_admin(context, msg, f"There were no raids in the last {days} days, so there's nothing to go on.",
+                         private_only=True)
         return
     lines = [f"<b>Inactive in the last {days} days</b>",
              f"{found['raids']} raid{'' if found['raids'] == 1 else 's'} in that time. Nobody below commented "
@@ -256,13 +259,18 @@ async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     for title, people, with_last in sections:
         if people:
             total += len(people)
-            lines += ["", f"<b>{title} ({len(people)})</b>", _people(people, now, with_last)]
+            lines += ["", f"<b>{title} ({len(people)})</b>", *_people(people, now, with_last)]
     if not total:
         lines += ["", "Everyone was active. 🎉"]
     if found["new"]:
         lines += ["", f"<b>New in the last {days} days, not counted yet ({len(found['new'])})</b>",
-                  _people(found["new"], now)]
-    await tell_admin(context, msg, "\n".join(lines), MEDIUM)
+                  *_people(found["new"], now)]
+    # Long lists go over several messages (Telegram allows 4096 characters each). Only ever privately:
+    # in the group the names would notify everyone listed.
+    from .h_raffle import split_message
+    for part in split_message(lines):
+        if not await tell_admin(context, msg, part, MEDIUM, private_only=True):
+            break
 
 
 async def on_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

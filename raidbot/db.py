@@ -162,7 +162,8 @@ CREATE TABLE IF NOT EXISTS raffles (
     randomness   TEXT NOT NULL,
     entries_json TEXT NOT NULL,
     winners_json TEXT NOT NULL,
-    started_by   INTEGER
+    started_by   INTEGER,
+    results_sent_at REAL
 );
 
 -- Small bits of bot-wide state, such as when the last backup was sent.
@@ -220,6 +221,10 @@ class Database:
         if "round_notified_for" not in group_cols:
             # The round (its lb_reset_at) admins were last told is ready for a raffle.
             self.conn.execute("ALTER TABLE groups ADD COLUMN round_notified_for REAL")
+        raffle_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raffles)")}
+        if raffle_cols and "results_sent_at" not in raffle_cols:
+            # When the raffle's results were posted; empty if the bot stopped before posting them.
+            self.conn.execute("ALTER TABLE raffles ADD COLUMN results_sent_at REAL")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
@@ -745,3 +750,12 @@ class Database:
 
     def raffles(self, chat_id: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM raffles WHERE chat_id = ? ORDER BY id", (chat_id,))
+
+    def last_raffle(self, chat_id: int) -> sqlite3.Row | None:
+        return self._one("SELECT * FROM raffles WHERE chat_id = ? ORDER BY id DESC LIMIT 1", (chat_id,))
+
+    def raffles_without_results(self) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM raffles WHERE results_sent_at IS NULL ORDER BY id")
+
+    def mark_raffle_results_sent(self, raffle_id: int) -> None:
+        self._run("UPDATE raffles SET results_sent_at = ? WHERE id = ?", (time.time(), raffle_id))

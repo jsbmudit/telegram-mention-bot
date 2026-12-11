@@ -6,7 +6,7 @@ import time
 
 from telegram import ChatMember, Message, Update
 from telegram.constants import ChatType, ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
 from .config import Config
@@ -125,21 +125,29 @@ def private_target(message: Message) -> int | None:
 
 
 async def tell_admin(context: ContextTypes.DEFAULT_TYPE, message: Message, text: str,
-                     seconds: int = SHORT, **kwargs) -> bool:
+                     seconds: int = SHORT, private_only: bool = False, **kwargs) -> bool:
     """Answer an admin command in the admin's private chat, so the group stays clean.
 
     Falls back to a short-lived group message when the admin is anonymous or
-    hasn't pressed Start on the bot yet. Returns True if it went privately.
+    hasn't pressed Start on the bot yet. With private_only (lists that name or would
+    ping members, the raffle preview), the group only gets a note on how to get the answer.
+    Returns True if it went privately.
     """
     return await tell_admin_id(context, message.chat_id, private_target(message), text, seconds,
-                               group_title=message.chat.title, **kwargs)
+                               group_title=message.chat.title, private_only=private_only, **kwargs)
+
+
+def _cant_reach(e: TelegramError) -> bool:
+    """True when Telegram says the bot can't message this person at all (they never pressed Start,
+    or blocked it). Other errors, like a slow answer, may mean the message did arrive."""
+    return isinstance(e, Forbidden) or (isinstance(e, BadRequest) and "chat not found" in str(e).lower())
 
 
 async def tell_admin_id(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int | None, text: str,
-                        seconds: int = SHORT, group_title: str | None = None, **kwargs) -> bool:
+                        seconds: int = SHORT, group_title: str | None = None, private_only: bool = False,
+                        **kwargs) -> bool:
     kwargs.setdefault("parse_mode", ParseMode.HTML)
     kwargs.setdefault("disable_web_page_preview", True)
-    note = ""
     if user_id:
         if group_title is None:
             group = get_db(context).get_group(chat_id)
@@ -149,12 +157,20 @@ async def tell_admin_id(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_i
             await context.bot.send_message(user_id, header + text, **kwargs)
             return True
         except TelegramError as e:
+            if not _cant_reach(e):
+                # Not a "can't message you" problem: never repeat a private answer in the group.
+                log.warning("Couldn't send an admin answer to %s: %s", user_id, e)
+                return False
             log.info("Couldn't message admin %s privately, answering in the group: %s", user_id, e)
-            note = (f'\n\n<a href="{bot_link(context)}">Press Start on me</a> and I\'ll send '
+            note = (f'<a href="{bot_link(context)}">Press Start on me</a> and I\'ll send '
                     "answers like this to you privately.")
     else:
-        note = "\n\nTurn off 'Remain anonymous' and I'll send answers like this to you privately."
-    await send_temp(context, chat_id, text + note, seconds, **kwargs)
+        note = "Turn off 'Remain anonymous' and I'll send answers like this to you privately."
+    if private_only:
+        kwargs.pop("reply_markup", None)
+        await send_temp(context, chat_id, "I can only send this answer privately. " + note, seconds, **kwargs)
+        return False
+    await send_temp(context, chat_id, text + "\n\n" + note, seconds, **kwargs)
     return False
 
 

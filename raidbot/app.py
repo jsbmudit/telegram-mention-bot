@@ -4,7 +4,7 @@ import logging
 import time
 
 from telegram import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats, Update
-from telegram.error import TelegramError
+from telegram.error import ChatMigrated, TelegramError
 from telegram.ext import (
     AIORateLimiter, Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -24,7 +24,9 @@ from .h_raid import (
     TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, post_raid_update, raidall_cmd,
     refresh_ongoing_messages, tracking_job,
 )
-from .h_raffle import ambassador_cmd, raffle_button, raffle_cmd, rafflerules_cmd, round_job
+from .h_raffle import (
+    ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, rafflerules_cmd, round_job,
+)
 from .h_register import build_register_handler, me_cmd, register_in_group
 from .h_reports import (
     help_cmd, leaderboard_cmd, raidcsv_cmd, resetleaderboard_button, resetleaderboard_cmd, weekly_job,
@@ -118,7 +120,13 @@ async def housekeeping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    log.error("Error while handling an update", exc_info=context.error)
+    err = context.error
+    if isinstance(err, ChatMigrated) and isinstance(update, Update) and update.effective_chat:
+        # The group was upgraded and the bot missed Telegram's note about it: move its data now.
+        if get_db(context).migrate_chat(update.effective_chat.id, err.new_chat_id):
+            log.info("Group %s moved to %s (found when sending failed)", update.effective_chat.id, err.new_chat_id)
+        return
+    log.error("Error while handling an update", exc_info=err)
 
 
 async def post_init(app: Application) -> None:
@@ -213,6 +221,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     jq.run_repeating(feed_job, interval=60, first=45, name="feeds")
     jq.run_repeating(weekly_job, interval=3600, first=60, name="weekly")
     jq.run_repeating(round_job, interval=3600, first=90, name="raffle_round")
+    jq.run_once(finish_interrupted_raffles, when=20, name="raffle_results_after_restart")
     jq.run_repeating(backup_job, interval=600, first=120, name="backup")
     return app
 
