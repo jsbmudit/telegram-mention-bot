@@ -24,8 +24,8 @@ FOR EVERYONE
     (private chat with the bot) Shows the X account and Verona address you registered.
 
 /rafflerules
-    How the raffle works, in short: tickets, rounds, who can enter, prizes
-    and how the draw is kept fair. In the group the rules stay until someone
+    How the raffle works: how to earn tickets, rounds, who can enter,
+    prizes and how the draw is kept fair. In the group the rules stay until someone
     uses /rafflerules again; then the older copy is removed.
 
 /leaderboard

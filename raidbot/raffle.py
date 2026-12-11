@@ -153,18 +153,36 @@ def money(amount: float) -> str:
 
 
 def rules_html() -> str:
-    """The raffle rules for members (/rafflerules). Kept short: one line per rule."""
+    """The raffle rules for members (/rafflerules)."""
     return "\n".join([
         "🎡 <b>RAFFLE RULES</b>",
         "",
-        "🎟 <b>Tickets:</b> 1 per raid you comment on, +1 if within 10 min, +1 for every 2 raids in a row",
-        f"🗓 <b>Rounds:</b> at least {ROUND_MIN_DAYS} days and {ROUND_MIN_RAIDS} raids, then a live draw and "
-        "everyone starts again at zero",
-        f"✅ <b>To enter:</b> /register and comment on {RULES_PERCENT}% of the round's raids. "
-        "Ambassadors are not eligible for the raffle",
-        f"💰 <b>Prizes:</b> {money(DEFAULT_PRICE)} per winning ticket, up to {DEFAULT_MAX_WINS} wins "
-        f"({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}) per person, sent to your Verona address",
-        "🎲 <b>Fair draw:</b> winners come from drand, a public random number nobody controls, not even the admins",
+        "<b>Earn tickets</b>",
+        "Every raid you comment on earns points, and every point is one raffle ticket:",
+        "• 1 point per raid",
+        "• +1 if you comment within the first 10 minutes",
+        "• +1 for every 2 raids in a row",
+        "More tickets means a better chance to win.",
         "",
-        "Your points: /leaderboard",
+        "<b>Rounds</b>",
+        f"A round lasts at least {ROUND_MIN_DAYS} days and at least {ROUND_MIN_RAIDS} raids. When it's done, "
+        "the raffle is drawn live in the group and a new round starts with everyone at zero.",
+        "",
+        "<b>Who can enter</b>",
+        "• Register with /register (your X account and Verona address)",
+        f"• Comment on at least {RULES_PERCENT}% of the round's raids",
+        "• Ambassadors are not eligible for the raffle",
+        "",
+        "<b>Prizes</b>",
+        f"The prize pool is announced at each draw. Prizes are drawn one ticket at a time, "
+        f"{money(DEFAULT_PRICE)} each, and one person can win up to {DEFAULT_MAX_WINS} times "
+        f"({money(DEFAULT_PRICE * DEFAULT_MAX_WINS)}). Each win takes that ticket off the wheel. "
+        "Prizes are sent to your registered Verona address.",
+        "",
+        "<b>Fair draw</b>",
+        "Winners are picked by drand, a public random number that nobody controls, not even the admins. "
+        "Before each draw, the bot announces which drand number it will use. That number doesn't exist "
+        "yet, so nobody can know the winners in advance, and anyone can check the result afterwards.",
+        "",
+        "Check your points with /leaderboard.",
     ])

@@ -1648,7 +1648,8 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     await h.send(ALICE, "/rafflerules")
     rules = tg.of("sendMessage")[-1]
     assert int(rules["chat_id"]) == chat_id and "RAFFLE RULES" in rules["text"]
-    assert "comment on 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
+    assert "Comment on at least 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
+    assert "Each win takes that ticket off the wheel" in rules["text"]
     assert "Ambassadors are not eligible for the raffle" in rules["text"]
     first_rules = int(db.get_state(f"rules_message:{chat_id}"))
     assert not any(d["message_id"] == first_rules for d in db.due_deletes(time.time() + 10 ** 9))  # no timer
