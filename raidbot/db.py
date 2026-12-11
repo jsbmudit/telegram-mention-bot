@@ -162,7 +162,8 @@ CREATE TABLE IF NOT EXISTS raffles (
     randomness   TEXT NOT NULL,
     entries_json TEXT NOT NULL,
     winners_json TEXT NOT NULL,
-    started_by   INTEGER
+    started_by   INTEGER,
+    results_sent_at REAL
 );
 
 -- Small bits of bot-wide state, such as when the last backup was sent.
@@ -220,6 +221,10 @@ class Database:
         if "round_notified_for" not in group_cols:
             # The round (its lb_reset_at) admins were last told is ready for a raffle.
             self.conn.execute("ALTER TABLE groups ADD COLUMN round_notified_for REAL")
+        raffle_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raffles)")}
+        if raffle_cols and "results_sent_at" not in raffle_cols:
+            # When the raffle's results were posted; empty if the bot stopped before posting them.
+            self.conn.execute("ALTER TABLE raffles ADD COLUMN results_sent_at REAL")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
@@ -692,6 +697,27 @@ class Database:
     def remove_scheduled(self, row_id: int) -> None:
         self._run("DELETE FROM scheduled_deletes WHERE id = ?", (row_id,))
 
+    # ------------------------------------------------------------ group upgrades
+
+    def migrate_chat(self, old: int, new: int) -> bool:
+        """Telegram upgraded a group to a supergroup, which gives it a new chat ID: move everything
+        kept for the group to the new ID. Safe to run more than once. True if anything moved."""
+        if old == new or not self.get_group(old):
+            return False
+        with self.conn:  # all or nothing
+            c = self.conn
+            # The bot may already have made an empty entry for the new ID; the old one has the settings.
+            c.execute("DELETE FROM groups WHERE chat_id = ?", (new,))
+            c.execute("UPDATE groups SET chat_id = ? WHERE chat_id = ?", (new, old))
+            for table in ("members", "templates", "feeds", "ambassadors"):  # these have one row per thing
+                c.execute(f"UPDATE OR IGNORE {table} SET chat_id = ? WHERE chat_id = ?", (new, old))
+                c.execute(f"DELETE FROM {table} WHERE chat_id = ?", (old,))
+            for table in ("recent_links", "raids", "locks", "raffles", "scheduled_deletes"):
+                c.execute(f"UPDATE {table} SET chat_id = ? WHERE chat_id = ?", (new, old))
+            c.execute("UPDATE OR REPLACE bot_state SET key = ? WHERE key = ?",
+                      (f"rules_message:{new}", f"rules_message:{old}"))
+        return True
+
     # ------------------------------------------------------------ ambassadors and raffles
 
     def find_member_id(self, chat_id: int, username: str) -> int | None:
@@ -724,3 +750,12 @@ class Database:
 
     def raffles(self, chat_id: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM raffles WHERE chat_id = ? ORDER BY id", (chat_id,))
+
+    def last_raffle(self, chat_id: int) -> sqlite3.Row | None:
+        return self._one("SELECT * FROM raffles WHERE chat_id = ? ORDER BY id DESC LIMIT 1", (chat_id,))
+
+    def raffles_without_results(self) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM raffles WHERE results_sent_at IS NULL ORDER BY id")
+
+    def mark_raffle_results_sent(self, raffle_id: int) -> None:
+        self._run("UPDATE raffles SET results_sent_at = ? WHERE id = ?", (time.time(), raffle_id))

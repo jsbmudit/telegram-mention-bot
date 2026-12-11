@@ -116,6 +116,12 @@ async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
         if not raid:
             await tell_admin(context, msg, f"There's no raid #{html.escape(args[0].lstrip('#'))} in this group.")
             return
+        last = db.last_raffle(msg.chat_id)
+        if last and raid["started_at"] < last["drawn_at"]:
+            await tell_admin(context, msg, f"Raid #{raid['raid_no']} is from before the last raffle "
+                                           f"({utc_str(last['drawn_at'])[:10]}). Those raids were already raffled, "
+                                           "so they can't count again.")
+            return
         n = raid["raid_no"]
         earlier = f"Raids #1 to #{n - 1} stop counting. " if n > 2 else "Raid #1 stops counting. " if n == 2 else ""
         text = (f"<b>Count the leaderboard from raid #{n}?</b>\n"
@@ -166,6 +172,11 @@ async def resetleaderboard_button(update: Update, context: ContextTypes.DEFAULT_
     from_raid = db.get_raid_by_no(chat_id, int(parts[2])) if len(parts) > 2 else None
     if len(parts) > 2 and not from_raid:
         await query.message.edit_text("That raid doesn't exist any more. Nothing changed.")
+        return
+    last = db.last_raffle(chat_id)
+    if from_raid and last and from_raid["started_at"] < last["drawn_at"]:  # a raffle happened since the ask
+        await query.message.edit_text(f"Raid #{from_raid['raid_no']} is from before the last raffle, so it can't "
+                                      "count again. Nothing changed.")
         return
     db.set_group(chat_id, "lb_reset_at", from_raid["started_at"] if from_raid else now)
     done = (f"The leaderboard now counts from raid #{from_raid['raid_no']}." if from_raid else

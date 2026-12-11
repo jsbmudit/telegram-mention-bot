@@ -4,8 +4,8 @@
   It's complete once it has lasted at least 7 days AND had at least 7 raids.
 - Anyone registered in the group who joined at least 65% of the round's raids
   (rounded down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors.
-  Someone who registered during the round only counts the raids since they registered
-  (plus any earlier raid they still commented on). Their points are their tickets.
+  Someone who registered or joined the group during the round only counts the raids since
+  then (plus any earlier raid they still commented on). Their points are their tickets.
 - Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
   wheel, and someone who has won the most a person can win has all their tickets taken off.
 - Winners come from a drand random number R. Tickets are numbered from 0 in the order
@@ -102,7 +102,9 @@ def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
         if uid is None or not m["registered"] or uid in ambassadors or uid not in rows:
             continue
         r = rows[uid]
-        counted = raids_counted(raids, m["registered_at"], joined_by.get(uid, set()))
+        # Raids count from when they could take part here: registered, and in this group.
+        start = max(m["registered_at"] or 0, m["added_at"] or 0)
+        counted = raids_counted(raids, start, joined_by.get(uid, set()))
         if r["raids"] < min_raids_to_enter(counted, status.percent) or r["points"] < 1:
             continue
         out.append(Entry(uid, m["username"] or m["name"] or "member", r["points"], r["raids"],
@@ -164,7 +166,8 @@ def results(people: list[Entry], draws: list[Draw]) -> list[tuple[Entry, int]]:
 
 
 def money(amount: float) -> str:
-    return f"${amount:g}"
+    """$60, $2.5, $1234.56: dollars and cents, without trailing zeros."""
+    return "$" + f"{amount:.2f}".rstrip("0").rstrip(".")
 
 
 def rules_html() -> str:

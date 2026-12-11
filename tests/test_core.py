@@ -245,3 +245,31 @@ def test_final_summary_shows_missed_as_a_number_only(tmp_path):
     db.add_engagement(raid["id"], 2, "b1", "u", raid["started_at"] + 90)
     db.add_engagement(raid["id"], 3, "c1", "u", raid["started_at"] + 99)
     assert "<b>Missed:</b> 1 registered member\n" in core.raid_summary_html(db, raid, "T", True) + "\n"
+
+
+def test_group_upgrade_moves_everything(tmp_path):
+    db = setup_db(tmp_path)
+    new = -1009999
+    db.upsert_user_profile(1, "alice", "Alice")
+    db.upsert_member(CHAT, 1, "alice", "Alice")
+    db.register_user(1, "alice", "Alice", "AliceX", "111", wallet(1))
+    db.add_usernames(CHAT, ["bob"])  # someone added by username, not seen yet
+    db.save_template(CHAT, "default", "RAID {link}", None)
+    db.set_group(CHAT, "lb_reset_at", 123.0)
+    db.set_ambassador(CHAT, 1, True)
+    raid = db.create_raid(CHAT, "500", "https://x.com/p/status/500", 1, 3600, 10)
+    db.add_engagement(raid["id"], 1, "t", "u", raid["started_at"] + 5)
+    db.set_state(f"rules_message:{CHAT}", "77")
+    # The new group already spoke once before the upgrade note arrived: alice is in both.
+    db.ensure_group(new, "Test")
+    db.upsert_member(new, 1, "alice", "Alice")
+
+    assert db.migrate_chat(CHAT, new) is True
+    assert db.get_group(CHAT) is None and db.get_group(new)["lb_reset_at"] == 123.0
+    assert db.list_members(CHAT) == []
+    assert {(m["user_id"], m["username"]) for m in db.list_members(new)} == {(None, "bob"), (1, "alice")}
+    assert db.get_template(new, "default") and db.ambassadors(new) == {1}
+    assert db.latest_raid(new)["id"] == raid["id"] and db.engagement_count(raid["id"]) == 1
+    assert db.get_state(f"rules_message:{new}") == "77" and db.get_state(f"rules_message:{CHAT}") is None
+    # Running it again (Telegram sends the note in both groups) changes nothing.
+    assert db.migrate_chat(CHAT, new) is False

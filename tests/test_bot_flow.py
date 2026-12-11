@@ -1581,6 +1581,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
         return b"GIF89a fake", b"\x89PNG fake"
     monkeypatch.setattr(raidbot.wheel, "render_spin", fake_gif)
     monkeypatch.setattr(raidbot.drand, "future_round", lambda now=None, ahead=15: 4242)
+    monkeypatch.setattr(raidbot.drand, "round_time", lambda rnd: time.time() + 30)  # still to come
     rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
     asked = []
 
@@ -1600,6 +1601,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     await h.register(ALICE, "alicex", wallet(1))
     await h.register(BOB, "bobx", wallet(2))
     db.conn.execute("UPDATE users SET registered_at = ?", (time.time() - 30 * 86400,))  # before the round
+    db.conn.execute("UPDATE members SET added_at = ?", (time.time() - 30 * 86400,))  # in the group as long
     db.conn.commit()
 
     # Not ready: no raids yet. The admin is told privately why.
@@ -1742,7 +1744,8 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     # Saved for checking later, and a new round has started.
     saved = db.raffles(chat_id)
     assert len(saved) == 1 and saved[0]["randomness"] == rand and saved[0]["drand_round"] == 4242
-    assert json.loads(saved[0]["entries_json"]) == [[11, 17], [12, 7]]
+    assert json.loads(saved[0]["entries_json"]) == [[11, 17, "alice"], [12, 7, "bobby"]]
+    assert saved[0]["results_sent_at"]  # posted, so it won't be posted again after a restart
     assert db.get_group(chat_id)["lb_reset_at"] > 0
     assert raffle.round_status(db, chat_id).raids == 0
 
@@ -1758,6 +1761,25 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     tg.clear()
     await h.send(ADMIN, "/raffle 60")
     assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
+
+    # Raids from before the raffle can't be brought back with /resetleaderboard N.
+    tg.clear()
+    await h.send(ADMIN, "/resetleaderboard 3")
+    assert any("from before the last raffle" in t for t in tg.texts())
+    assert not any("Count the leaderboard from raid #3?" in t for t in tg.texts())
+
+    # If the bot had restarted mid-draw, the results would be posted when it's back, exactly the same.
+    db.conn.execute("UPDATE raffles SET results_sent_at = NULL")
+    db.conn.commit()
+    tg.clear()
+    tg.files.clear()
+    await hr.finish_interrupted_raffles(h.ctx)
+    card = tg.of("sendPhoto")[-1]
+    assert "cut short" in card["caption"] and "alice: 3 wins = $15 (17 tickets)" in card["caption"]
+    assert len(tg.of("sendDocument")) == 1 and int(tg.of("sendDocument")[0]["chat_id"]) == ADMIN["id"]
+    tg.clear()
+    await hr.finish_interrupted_raffles(h.ctx)
+    assert tg.of("sendPhoto") == []  # only once
     await h.app.shutdown()
 
 
@@ -1820,4 +1842,44 @@ async def _inactive_members(tmp_path):
     tg.clear()
     await h.send(ADMIN, "/inactive soon")
     assert any("Usage: /inactive" in t for t in tg.texts())
+
+    # An admin the bot can't message privately: the list never goes to the group (it would ping everyone).
+    tg.blocked.add(ADMIN["id"])
+    tg.clear()
+    await h.send(ADMIN, "/inactive 14")
+    group_texts = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
+    assert any("only send this answer privately" in t for t in group_texts)
+    assert not any("@bobby" in t or "@carol_x" in t for t in group_texts)
+    tg.blocked.discard(ADMIN["id"])
+
+    # A big group: the list is split over several messages, each within Telegram's limit.
+    db.add_usernames(chat_id, [f"lurker_{i:03d}_with_a_long_name" for i in range(300)])
+    db.conn.execute("UPDATE members SET added_at = ? WHERE username LIKE 'lurker%'", (time.time() - 30 * 86400,))
+    db.conn.commit()
+    tg.clear()
+    await h.send(ADMIN, "/inactive 14")
+    parts = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == ADMIN["id"]]
+    assert len(parts) >= 3 and all(len(t) < 4096 for t in parts)
+    assert sum(t.count("@lurker_") for t in parts) == 300
+    await h.app.shutdown()
+
+
+def test_group_upgrade_note_moves_data(tmp_path):
+    asyncio.run(_group_upgrade_note_moves_data(tmp_path))
+
+
+async def _group_upgrade_note_moves_data(tmp_path):
+    h = Harness(tmp_path)
+    db = h.db
+    await h.start()
+    await h.send(ADMIN, "/addusers @alice")
+    await h.send(ALICE, "gm")
+    new_chat = {"id": -100555, "type": "supergroup", "title": "Raid Group"}
+    # Telegram's note in the old group says where it moved to.
+    await h.send(ADMIN, "", migrate_to_chat_id=new_chat["id"])
+    assert db.list_members(CHAT["id"]) == [] and db.get_group(CHAT["id"]) is None
+    assert any(m["user_id"] == 11 for m in db.list_members(new_chat["id"]))
+    # The matching note in the new group finds nothing left to move.
+    await h.send(ADMIN, "", chat=new_chat, migrate_from_chat_id=CHAT["id"])
+    assert any(m["user_id"] == 11 for m in db.list_members(new_chat["id"]))
     await h.app.shutdown()

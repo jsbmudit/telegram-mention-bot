@@ -28,6 +28,7 @@ def setup(tmp_path, raids=7, days_ago=8, name="r"):
     import time
     now = time.time()
     db.conn.execute("UPDATE users SET registered_at = ?", (now - 60 * DAY,))  # registered long before the round
+    db.conn.execute("UPDATE members SET added_at = ?", (now - 60 * DAY,))  # and in the group that long
     out = []
     for n in range(raids):
         r = db.create_raid(CHAT, str(9000 + n), f"https://x.com/p/status/{9000 + n}", 1, 3600, n + 1)
@@ -179,3 +180,27 @@ def test_joining_mid_round_only_counts_raids_since_registering(tmp_path):
     assert (people[5].raids, people[5].counted) == (4, 5)
     assert raffle.raids_counted(raids, None, set()) == 8
     assert raffle.raids_counted(raids, time.time(), set()) == 0
+
+
+def test_joining_the_group_mid_round_counts_from_joining(tmp_path):
+    # Registered long ago (in another group), but only joined this group on day 4.
+    db, raids = setup(tmp_path, raids=8, days_ago=8)
+    db.conn.execute("UPDATE members SET added_at = ? WHERE user_id = 5", (raids[4]["started_at"] - 60,))
+    db.conn.commit()
+    for r in raids[5:]:
+        join(db, r, 5)
+    people = {e.user_id: e for e in raffle.entries(db, CHAT, raffle.round_status(db, CHAT))}
+    assert (people[5].raids, people[5].counted) == (3, 4)
+
+
+def test_amounts():
+    from raidbot.h_raffle import parse_args, split_message
+    assert parse_args(["60"]) == (60, 5, 3) and parse_args(["$50", "5", "2"]) == (50, 5, 2)
+    assert parse_args(["2.5", "0.5"]) == (2.5, 0.5, 3)
+    for bad in (["inf"], ["nan"], ["1e6"], ["-5"], ["0"], ["60", "0.001"], ["60", "5", "0"], ["abc"]):
+        assert isinstance(parse_args(bad), str), bad
+    assert "doesn't split" in parse_args(["62"])
+    assert [raffle.money(v) for v in (60, 2.5, 1234.56, 0.1)] == ["$60", "$2.5", "$1234.56", "$0.1"]
+    parts = split_message([f"line {i} " + "x" * 50 for i in range(300)], limit=1000)
+    assert len(parts) > 1 and all(len(p) <= 1000 for p in parts)
+    assert sum(p.count("line ") for p in parts) == 300
