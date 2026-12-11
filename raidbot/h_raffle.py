@@ -23,12 +23,12 @@ log = logging.getLogger(__name__)
 
 _USERNAME_RE = re.compile(r"@([A-Za-z0-9_]{4,32})")
 
-# How long each spin is shown as an animation before it's swapped for the still of the result
-# (Telegram replays animations, so the still stops it spinning forever), and the pause between spins.
-SHOW_SECONDS = wheel.SPIN_SECONDS + 4
-GAP_SECONDS = 2.5
+# Each live spin plays once (its length times PLAY_WAIT, plus PLAY_EXTRA seconds for loading) before
+# it's swapped for a still of the result: Telegram replays animations, so this stops it spinning forever.
+PLAY_WAIT = 1.0
+PLAY_EXTRA = 1.5
+GAP_SECONDS = 2.5  # pause between spins
 MAX_LISTED = 40  # entries listed by name in the group; the rest are counted
-VIDEO_WAIT = 1.0  # results are posted after this much of the video's length
 
 USAGE = ("Usage: /raffle 60\n"
          "That's $60 in $5 tickets, max 3 wins per person.\n"
@@ -128,7 +128,7 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         lines += ["", f"⚠️ Only {can_win} prizes can be won with these people, so "
                       f"{raffle.money((prizes - can_win) * price)} would be left over."]
     lines += ["", "The draw runs live in the group (about "
-                  f"{max(1, round(min(prizes, can_win) * (SHOW_SECONDS + GAP_SECONDS) / 60))} min). "
+                  f"{max(1, round(min(prizes, can_win) * (wheel.SPIN_SECONDS + wheel.HOLD_MS / 1000 + PLAY_EXTRA + GAP_SECONDS) / 60))} min). "
                   "When it's done, a new round starts."]
     buttons = InlineKeyboardMarkup([[
         InlineKeyboardButton("Start the draw", callback_data=f"raffle:go:{msg.chat_id}:{total:g}:{price:g}:{max_wins}"),
@@ -176,14 +176,22 @@ def _spin(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness:
     return wheel.Spin(draw.pool, names, colors, draw.ticket, f"RAFFLE DRAW  ·  Prize {draw.prize_no} of {prizes}", rng)
 
 
-def _render(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness: str):
-    s = _spin(draw, names, colors, prizes, randomness)
-    return wheel.render_spin(s.owners, s.names, s.colors, s.win_ticket, s.title, s.rng)
-
-
-async def _render_async(*args):
+def _make_clip(draw: raffle.Draw, names: dict, colors: dict, prizes: int, randomness: str):
+    """One spin to post live: (media, still, seconds, is_video). An MP4 clip, which also goes into
+    the replay video at the end, or a GIF if video can't be made on this machine."""
     try:
-        return await asyncio.to_thread(_render, *args)
+        clip, png, seconds = wheel.spin_clip(_spin(draw, names, colors, prizes, randomness))
+        return clip, png, seconds, True
+    except wheel.VideoError as e:
+        log.warning("Couldn't make the spin as video, using a GIF: %s", e)
+    s = _spin(draw, names, colors, prizes, randomness)  # same layout: the wheel's randomness is seeded
+    gif, png = wheel.render_spin(s.owners, s.names, s.colors, s.win_ticket, s.title, s.rng)
+    return gif, png, wheel.SPIN_SECONDS + wheel.HOLD_MS / 1000, False
+
+
+async def _make_clip_async(*args):
+    try:
+        return await asyncio.to_thread(_make_clip, *args)
     except Exception:  # never let a drawing problem stop the draw: the result is posted as text
         log.exception("Couldn't draw the raffle wheel")
         return None
@@ -216,59 +224,31 @@ def _video_cards(people, winners, draws, total: float, price: float, max_wins: i
     return opening, closing
 
 
-async def _show_video(context, chat_id: int, people, draws, winners, names, colors, total: float, price: float,
-                      max_wins: int, rnd: int, randomness: str) -> bool:
-    """Post the whole draw as one video. False if it couldn't be made or sent."""
-    if not draws:
-        return False
-    note = None
-    try:
-        note = await _send(context, chat_id, f"🎲 The random number is in (drand round #{rnd}). "
-                                             "Making the draw video, it takes a minute or two...")
-    except TelegramError:
-        pass
-    spins = [_spin(d, names, colors, len(draws), randomness) for d in draws]
-    opening, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
-    try:
-        video, seconds = await asyncio.to_thread(wheel.render_video, spins, opening, closing)
-    except Exception:
-        log.exception("Couldn't make the raffle video, posting one spin at a time instead")
-        video = None
-    if note:
-        await safe_delete(context, chat_id, note.message_id)
-    if video is None:
-        return False
-    try:
-        await context.bot.send_video(
-            chat_id, InputFile(video, filename="raffle_draw.mp4"), duration=round(seconds),
-            width=wheel.W, height=wheel.H, supports_streaming=True, parse_mode=ParseMode.HTML,
-            caption=f"🎡 <b>RAFFLE DRAW</b> · {len(draws)} prizes · press play 👆\n"
-                    "Results come right after the video.",
-        )
-    except TelegramError as e:
-        log.warning("Couldn't post the raffle video in chat %s: %s", chat_id, e)
-        return False
-    await asyncio.sleep(seconds * VIDEO_WAIT)  # no spoilers: results come once the video has played
-    return True
-
-
-async def _show_spins(context, chat_id: int, draws, names, colors, prizes: int, price: float, randomness: str):
-    """The backup: one spinning GIF per prize, each swapped for a still of its result once it has played."""
-    pending = asyncio.ensure_future(_render_async(draws[0], names, colors, prizes, randomness)) if draws else None
+async def _show_spins(context, chat_id: int, draws, names, colors, price: float, randomness: str):
+    """The live draw: one spin per message, each swapped for a still of its result once it has played.
+    The next spin is made while this one is on screen.
+    Returns (message IDs of the spins, the MP4 clips for the replay video or None if any spin wasn't one)."""
+    prizes = len(draws)
+    ids, clips = [], []
+    pending = asyncio.ensure_future(_make_clip_async(draws[0], names, colors, prizes, randomness))
     for i, d in enumerate(draws):
-        media = await pending
+        made = await pending
         if i + 1 < len(draws):
-            pending = asyncio.ensure_future(_render_async(draws[i + 1], names, colors, prizes, randomness))
+            pending = asyncio.ensure_future(_make_clip_async(draws[i + 1], names, colors, prizes, randomness))
         result = (f"🏆 Prize {d.prize_no} of {prizes}: <b>{html.escape(names[d.user_id])}</b> wins "
                   f"{raffle.money(price)}\n{d.held} ticket{'' if d.held == 1 else 's'} out of {d.total}")
+        clip = None
         try:
-            if media:
-                gif, png = media
+            if made:
+                media, png, seconds, is_video = made
                 sent = await context.bot.send_animation(
-                    chat_id, InputFile(gif, filename=f"raffle_{d.prize_no}.gif"),
+                    chat_id, InputFile(media, filename=f"raffle_{d.prize_no}.{'mp4' if is_video else 'gif'}"),
                     caption=f"🎡 Prize {d.prize_no} of {prizes}: {raffle.money(price)}",
+                    width=wheel.W, height=wheel.H, duration=round(seconds),
                 )
-                await asyncio.sleep(SHOW_SECONDS)
+                ids.append(sent.message_id)
+                clip = media if is_video else None
+                await asyncio.sleep(seconds * PLAY_WAIT + PLAY_EXTRA)  # let it play once, then stop it looping
                 try:
                     await context.bot.edit_message_media(
                         InputMediaPhoto(png, caption=result, parse_mode=ParseMode.HTML),
@@ -276,13 +256,49 @@ async def _show_spins(context, chat_id: int, draws, names, colors, prizes: int, 
                     )
                 except TelegramError as e:
                     log.info("Couldn't swap the wheel for its result: %s", e)
-                    await _send(context, chat_id, result)
+                    ids.append((await _send(context, chat_id, result)).message_id)
             else:
-                await _send(context, chat_id, result)
+                ids.append((await _send(context, chat_id, result)).message_id)
         except TelegramError as e:
             log.warning("Couldn't post raffle spin %s in chat %s: %s", d.prize_no, chat_id, e)
-            await _send(context, chat_id, result)
+            ids.append((await _send(context, chat_id, result)).message_id)
+        clips.append(clip)
         await asyncio.sleep(GAP_SECONDS)
+    return ids, (clips if clips and all(clips) else None)
+
+
+async def _post_replay(context, chat_id: int, clips: list[bytes], opening, closing, spin_ids: list[int]) -> bool:
+    """Join the spins into one video, post it, then remove the separate spin messages.
+    Nothing is removed unless the video was posted."""
+    note = None
+    try:
+        note = await _send(context, chat_id, "🎬 Putting all the spins into one video, for anyone who missed it...")
+    except TelegramError:
+        pass
+    try:
+        first, seconds = await asyncio.to_thread(wheel.card_clip, opening, wheel.OPENING_MS)
+        last, end_seconds = await asyncio.to_thread(wheel.card_clip, closing, wheel.CLOSING_MS)
+        video = await asyncio.to_thread(wheel.join_clips, [first, *clips, last])
+    except Exception:
+        log.exception("Couldn't make the raffle replay video in chat %s", chat_id)
+        video = None
+    posted = False
+    if video:
+        try:
+            await context.bot.send_video(
+                chat_id, InputFile(video, filename="raffle_draw.mp4"), width=wheel.W, height=wheel.H,
+                supports_streaming=True, parse_mode=ParseMode.HTML,
+                caption=f"🎬 <b>The whole draw</b>: all {len(clips)} spins in one video.",
+            )
+            posted = True
+        except TelegramError as e:
+            log.warning("Couldn't post the raffle replay video in chat %s: %s", chat_id, e)
+    if note:
+        await safe_delete(context, chat_id, note.message_id)
+    if posted:
+        for message_id in spin_ids:
+            await safe_delete(context, chat_id, message_id)
+    return posted
 
 
 async def _send(context, chat_id: int, text: str):
@@ -336,13 +352,14 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     )
     db.set_group(chat_id, "lb_reset_at", now)
 
-    # 3. The show: every spin in one video, so the chat stays clean and anyone who wasn't
-    #    online can watch exactly what happened. If the video can't be made, one spin per message.
+    # 3. The show: live spins one by one. Then the spins are joined into one video for anyone
+    #    who missed it, and the separate spin messages are removed so the chat stays clean.
     names = {e.user_id: e.name for e in people}
     colors = {e.user_id: wheel.PALETTE[i % len(wheel.PALETTE)] for i, e in enumerate(people)}
-    if not await _show_video(context, chat_id, people, draws, winners, names, colors, total, price, max_wins, rnd,
-                             randomness):
-        await _show_spins(context, chat_id, draws, names, colors, len(draws), price, randomness)
+    opening, closing = _video_cards(people, winners, draws, total, price, max_wins, rnd)
+    spin_ids, clips = await _show_spins(context, chat_id, draws, names, colors, price, randomness) if draws else ([], None)
+    if clips:
+        await _post_replay(context, chat_id, clips, opening, closing, spin_ids)
 
     # 4. The results, and the details for paying the winners, privately to the admin.
     given = len(draws) * price
@@ -355,7 +372,17 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
         lines.append(f"{raffle.money(total - given)} wasn't won: everyone left had reached the max wins.")
     lines += ["", f"🎲 drand round #{rnd}",
               f"A new round starts now. Join at least {status.percent}% of the raids to be in the next draw."]
-    await _send(context, chat_id, "\n".join(lines))
+    text = "\n".join(lines)
+    card = io.BytesIO()
+    closing.save(card, format="PNG")
+    try:  # the winners card, with the results as its caption when they fit (Telegram allows 1024 characters)
+        await context.bot.send_photo(chat_id, card.getvalue(), caption=text if len(text) <= 1000 else None,
+                                     parse_mode=ParseMode.HTML)
+        if len(text) > 1000:
+            await _send(context, chat_id, text)
+    except TelegramError as e:
+        log.warning("Couldn't post the winners card in chat %s: %s", chat_id, e)
+        await _send(context, chat_id, text)
 
     group = db.get_group(chat_id)
     title = (group["title"] if group and group["title"] else "your group")

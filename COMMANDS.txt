@@ -257,18 +257,20 @@ Who's in the draw
     Then, live in the group:
       1. The list of who's in, and the drand round that will pick the winners.
          drand is a public random number nobody controls, not even the bot.
-      2. One video of the whole draw (about 1.5 minutes for 12 prizes): the
-         wheel spins once per prize. Each ticket is its own slice, scattered
-         around the wheel. Under the winner: their tickets out of the total,
-         like "11 tickets out of 98". Each win takes that ticket off the wheel.
-         It ends with a list of the winners. The video stays in the chat, so
-         anyone who wasn't online can watch it later.
-      3. The results, posted once the video has played: who won how much.
+      2. The spins, live, one message per prize. Each ticket is its own slice
+         with a name, scattered around the wheel. Under the winner: their
+         tickets out of the total, like "11 tickets out of 98". Each win takes
+         that ticket off the wheel.
+      3. All the spins joined into one video, for anyone who missed it. Once
+         it's posted, the separate spin messages are deleted to keep the chat
+         clean.
+      4. The winners card with the results: who won how much.
     You get the winners privately as a CSV, with Verona addresses and amounts
     to pay, plus the round's final leaderboard. A new round starts.
     It won't run while a raid is running or before the round is complete.
-    Takes about 3 minutes for 12 prizes, including making the video.
-    If the video can't be made, each spin is posted on its own instead.
+    Takes about 2 to 4 minutes for 12 prizes, depending on the server.
+    If video can't be made on the server, the spins are posted as GIFs and
+    stay in the chat (no replay video).
 
 /raffle 50 5 2
     Other amounts: $50 in $5 tickets, max 2 wins per person.

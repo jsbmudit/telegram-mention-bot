@@ -144,3 +144,13 @@ def test_whole_draw_as_one_video():
     assert video[4:8] == b"ftyp"  # an MP4 file
     per_spin = (wheel.SPIN_FRAMES + 1) * wheel.FRAME_MS / 1000 + wheel.HOLD_MS / 1000
     assert abs(seconds - (wheel.OPENING_MS / 1000 + 2 * per_spin + wheel.CLOSING_MS / 1000)) < 0.2
+    # The joined file really is that long: every clip made it in.
+    import re
+    import subprocess
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".mp4") as fh:
+        fh.write(video)
+        fh.flush()
+        info = subprocess.run([wheel.ffmpeg_exe(), "-hide_banner", "-i", fh.name], capture_output=True, text=True).stderr
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
+    assert abs(int(h) * 3600 + int(m) * 60 + float(sec) - seconds) < 0.3

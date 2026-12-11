@@ -1,5 +1,6 @@
-"""Draws the raffle wheel: the whole draw as one video (every spin in a row), or, if video
-can't be made, one spinning GIF per prize plus a still of where it stopped.
+"""Draws the raffle wheel. Each spin is a short MP4 clip (posted live, one by one); afterwards
+the clips are joined into one video of the whole draw. If video can't be made at all, each
+spin is a GIF instead. Every spin also gives a still of where the wheel stopped.
 
 Only draws: who wins is decided before this runs (see raffle.py). Every ticket is its own
 thin slice, scattered around the wheel, in its owner's colour.
@@ -66,11 +67,8 @@ def scatter(owners: list, rng: random.Random) -> list[int]:
     return order
 
 
-def _draw_wheel(labels: list[str], colors: list[tuple], with_names: bool = True) -> Image.Image:
-    """The wheel at rest: slice 0 starts at 12 o'clock, going clockwise.
-
-    Names can't be read on a spinning wheel and make the video heavy and grainy, so the
-    spinning wheel is drawn with colours only and the names appear when it stops."""
+def _draw_wheel(labels: list[str], colors: list[tuple]) -> Image.Image:
+    """The wheel at rest: slice 0 starts at 12 o'clock, going clockwise."""
     size = 2 * R + 4
     n = len(labels)
     step = 360 / n
@@ -89,7 +87,7 @@ def _draw_wheel(labels: list[str], colors: list[tuple], with_names: bool = True)
     d = ImageDraw.Draw(img)
     fsize = max(9, min(18, int(2 * math.pi * R * 0.7 / n) - 2))
     f = _font(fsize)
-    for i, label in enumerate(labels if with_names else []):
+    for i, label in enumerate(labels):
         mid = -90 + (i + 0.5) * step
         text = short(label, 11)
         tw = int(d.textlength(text, font=f)) + 4
@@ -151,9 +149,7 @@ def _spin(spin: Spin):
     order = scatter(spin.owners, spin.rng)
     n = len(order)
     names, colors, owners = spin.names, spin.colors, spin.owners
-    labels, slice_colors = [names[owners[t]] for t in order], [colors[owners[t]] for t in order]
-    spinning = _draw_wheel(labels, slice_colors, with_names=False)
-    stopped = _draw_wheel(labels, slice_colors)
+    wheel = _draw_wheel([names[owners[t]] for t in order], [colors[owners[t]] for t in order])
     step = 360 / n
     slot = order.index(spin.win_ticket)
     target = -((slot + spin.rng.uniform(0.25, 0.75)) * step) % 360
@@ -162,7 +158,7 @@ def _spin(spin: Spin):
 
     winner = owners[spin.win_ticket]
     held = sum(1 for o in owners if o == winner)
-    final = _frame(stopped, total, spin.title, f"WINNER: {short(names[winner], 18)}", colors[winner],
+    final = _frame(wheel, total, spin.title, f"WINNER: {short(names[winner], 18)}", colors[winner],
                    f"{held} ticket{'' if held == 1 else 's'} out of {n}", winner=True)
 
     def frames():
@@ -171,7 +167,7 @@ def _spin(spin: Spin):
             angle = total * (1 - (1 - t) ** 3)  # fast start, slow finish
             speed = 3 * total * (1 - t) ** 2 / SPIN_FRAMES  # degrees per frame right now
             owner = owners[order[_under_pointer(n, angle)]]
-            yield _frame(spinning, angle, spin.title, short(names[owner], 18), colors[owner],
+            yield _frame(wheel, angle, spin.title, short(names[owner], 18), colors[owner],
                          blur=min(3.0, speed / 12))
 
     return frames(), final
@@ -196,6 +192,7 @@ def render_spin(owners: list, names: dict, colors: dict, win_ticket: int, title:
 # ---------------------------------------------------------------- the whole draw as one video
 
 HOLD_MS = 3000        # how long each winner stays on screen
+CRF = 20              # video quality: lower is sharper and bigger
 OPENING_MS = 3000
 CLOSING_MS = 6000
 
@@ -231,39 +228,30 @@ def card(title: str, lines: list[str], footer: str = "") -> Image.Image:
     return img
 
 
-def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) -> tuple[bytes, float]:
-    """Every spin, one after another, as an MP4. Returns (video, length in seconds).
+def _encode(pieces) -> tuple[bytes, float]:
+    """Encode (image, milliseconds) pieces as an MP4. Returns (video, length in seconds).
 
     Frames are streamed straight into the encoder, so memory stays low however long it is.
+    Every clip is encoded the same way, so clips can be joined later without re-encoding.
     """
     exe = ffmpeg_exe()
     if not exe:
         raise VideoError("no video encoder (ffmpeg) found")
     frames_written = 0
     with tempfile.TemporaryDirectory() as tmp:
-        out = os.path.join(tmp, "draw.mp4")
+        out = os.path.join(tmp, "clip.mp4")
         proc = subprocess.Popen(
             [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
-             "-r", f"{1000 / FRAME_MS:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+             "-r", f"{1000 / FRAME_MS:g}", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(CRF),
              "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
-
-        def put(img: Image.Image, ms: int) -> None:
-            nonlocal frames_written
-            data = img.tobytes()
-            for _ in range(max(1, round(ms / FRAME_MS))):
-                proc.stdin.write(data)
-                frames_written += 1
-
         try:
-            put(opening, OPENING_MS)
-            for spin in spins:
-                frames, final = _spin(spin)
-                for f in frames:
-                    put(f, FRAME_MS)
-                put(final, HOLD_MS)
-            put(closing, CLOSING_MS)
+            for img, ms in pieces:
+                data = img.tobytes()
+                for _ in range(max(1, round(ms / FRAME_MS))):
+                    proc.stdin.write(data)
+                    frames_written += 1
             proc.stdin.close()
         except (BrokenPipeError, OSError) as e:
             proc.kill()
@@ -274,6 +262,59 @@ def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) 
         with open(out, "rb") as fh:
             return fh.read(), frames_written * FRAME_MS / 1000
 
+
+def spin_clip(spin: Spin) -> tuple[bytes, bytes, float]:
+    """One spin as a short MP4 that ends on the winner, plus a PNG still of the result.
+    Returns (clip, still, clip length in seconds)."""
+    frames, final = _spin(spin)
+    clip, seconds = _encode([*((f, FRAME_MS) for f in frames), (final, HOLD_MS)])
+    png = io.BytesIO()
+    final.save(png, format="PNG", optimize=True)
+    return clip, png.getvalue(), seconds
+
+
+def card_clip(img: Image.Image, ms: int) -> tuple[bytes, float]:
+    return _encode([(img, ms)])
+
+
+def join_clips(clips: list[bytes]) -> bytes:
+    """Put clips one after another in a single MP4, without re-encoding (so it's quick)."""
+    exe = ffmpeg_exe()
+    if not exe:
+        raise VideoError("no video encoder (ffmpeg) found")
+    with tempfile.TemporaryDirectory() as tmp:
+        listing = []
+        for i, clip in enumerate(clips):
+            path = os.path.join(tmp, f"part{i:03d}.mp4")
+            with open(path, "wb") as fh:
+                fh.write(clip)
+            listing.append(f"file '{path}'")
+        list_path = os.path.join(tmp, "parts.txt")
+        with open(list_path, "w") as fh:
+            fh.write("\n".join(listing) + "\n")
+        out = os.path.join(tmp, "draw.mp4")
+        done = subprocess.run(
+            [exe, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list_path, "-c", "copy",
+             "-movflags", "+faststart", out],
+            capture_output=True,
+        )
+        if done.returncode != 0:
+            raise VideoError(f"joining the clips failed: {done.stderr.decode(errors='replace')[-300:]}")
+        with open(out, "rb") as fh:
+            return fh.read()
+
+
+def render_video(spins: list[Spin], opening: Image.Image, closing: Image.Image) -> tuple[bytes, float]:
+    """The whole draw in one go: opening card, every spin, closing card. Used by the server test run."""
+    first, total = card_clip(opening, OPENING_MS)
+    clips = [first]
+    for spin in spins:
+        clip, _, seconds = spin_clip(spin)
+        clips.append(clip)
+        total += seconds
+    last, seconds = card_clip(closing, CLOSING_MS)
+    clips.append(last)
+    return join_clips(clips), total + seconds
 
 if __name__ == "__main__":
     # A test run on the server: python -m raidbot.wheel

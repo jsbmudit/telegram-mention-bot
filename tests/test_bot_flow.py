@@ -1558,17 +1558,24 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     from raidbot import raffle
 
     import raidbot.wheel
-    monkeypatch.setattr(hr, "SHOW_SECONDS", 0)
+    monkeypatch.setattr(hr, "PLAY_WAIT", 0)
+    monkeypatch.setattr(hr, "PLAY_EXTRA", 0)
     monkeypatch.setattr(hr, "GAP_SECONDS", 0)
-    monkeypatch.setattr(hr, "VIDEO_WAIT", 0)
-    made = []
+    made, joined = [], []
 
-    def fake_video(spins, opening, closing):  # the real video is tested on its own; this keeps the test quick
-        made.append(spins)
+    # The real video and GIF drawing are tested on their own; fakes keep this test quick.
+    def fake_clip(spin):
+        made.append(spin)
         if not video_ok:
             raise raidbot.wheel.VideoError("no encoder")
-        return b"\x00\x00\x00\x18ftypmp42 fake video", 98.0
-    monkeypatch.setattr(raidbot.wheel, "render_video", fake_video)
+        return b"\x00\x00\x00\x18ftypmp42 clip%d" % len(made), b"\x89PNG still", 7.4
+    monkeypatch.setattr(raidbot.wheel, "spin_clip", fake_clip)
+    monkeypatch.setattr(raidbot.wheel, "card_clip", lambda img, ms: (b"\x00\x00\x00\x18ftypmp42 card", ms / 1000))
+
+    def fake_join(clips):
+        joined.append(clips)
+        return b"\x00\x00\x00\x18ftypmp42 whole draw"
+    monkeypatch.setattr(raidbot.wheel, "join_clips", fake_join)
 
     def fake_gif(owners, names, colors, win_ticket, title, rng):
         return b"GIF89a fake", b"\x89PNG fake"
@@ -1674,24 +1681,36 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     assert "joined at least 4 of this round's 7 raids" in intro
     assert asked == [4242]
     # Only 6 prizes can be won (3 each). The first wheel has all 24 tickets, and each win takes one off.
-    assert len(made) == 1 and len(made[0]) == 6
-    assert len(made[0][0].owners) == 24 and made[0][0].title.endswith("Prize 1 of 6")
-    assert all(len(b.owners) < len(a.owners) for a, b in zip(made[0], made[0][1:]))
+    assert len(made) == 6
+    assert len(made[0].owners) == 24 and made[0].title.endswith("Prize 1 of 6")
+    assert all(len(b.owners) < len(a.owners) for a, b in zip(made, made[1:]))
+
+    # Live: one spin per message, each swapped for a still of its result once it has played.
+    spins = tg.of("sendAnimation")
+    swaps = tg.of("editMessageMedia")
+    assert len(spins) == 6 and len(swaps) == 6
+    first = swaps[0]["media"]
+    first = json.loads(first) if isinstance(first, str) else first
+    assert "Prize 1 of 6" in first["caption"] and "tickets out of 24" in first["caption"]
+    spin_ids = [int(p["message_id"]) for p in swaps]
+    deleted = [int(p["message_id"]) for p in tg.of("deleteMessage")]
     if video_ok:
-        # One video holds every spin, and the "making the video" note is tidied away.
-        assert len(tg.of("sendVideo")) == 1 and tg.of("sendAnimation") == []
-        assert any("Making the draw video" in t for t in group_msgs)
-        note_ids = [int(p["message_id"]) for p in tg.of("deleteMessage")]
-        assert note_ids
+        # Then all spins in one video (opening card, the 6 clips in order, winners card),
+        # and only after it's posted are the separate spin messages removed.
+        assert len(joined) == 1 and len(joined[0]) == 8 and joined[0][1].endswith(b"clip1")
+        assert sum(1 for f in tg.files if bytes(f[4:8]) == b"ftyp") >= 7  # 6 live clips + the whole draw
+        assert len(tg.of("sendVideo")) == 1
+        assert any("Putting all the spins into one video" in t for t in group_msgs)
+        assert all(i in deleted for i in spin_ids)
     else:
-        # No video: one spin per message, each swapped for a still of its result.
-        spins = tg.of("sendAnimation")
-        swaps = tg.of("editMessageMedia")
-        assert tg.of("sendVideo") == [] and len(spins) == 6 and len(swaps) == 6
-        first = swaps[0]["media"]
-        first = json.loads(first) if isinstance(first, str) else first
-        assert "Prize 1 of 6" in first["caption"] and "tickets out of 24" in first["caption"]
-    results = group_msgs[-1]
+        # No video on this machine: the spins are GIFs, there's no replay video, and they stay.
+        assert sum(1 for f in tg.files if bytes(f[:6]) == b"GIF89a") == 6
+        assert joined == [] and tg.of("sendVideo") == []
+        assert not any(i in deleted for i in spin_ids)
+    # Last, the winners card with the results.
+    card = tg.of("sendPhoto")[-1]
+    assert int(card["chat_id"]) == chat_id
+    results = card["caption"]
     assert "RAFFLE RESULTS" in results
     assert "alice: 3 wins = $15 (17 tickets)" in results and "bobby: 3 wins = $15 (7 tickets)" in results
     assert "$30 wasn't won" in results and "drand round #4242" in results
