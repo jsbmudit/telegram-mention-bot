@@ -17,7 +17,7 @@ from telegram.ext import ContextTypes
 
 from . import core, drand, raffle, wheel
 from .common import (
-    MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin, tell_admin_id,
+    MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, safe_delete, tell_admin, tell_admin_id,
 )
 from .utils import csv_safe
 
@@ -421,12 +421,24 @@ def winners_csv(winners: list[tuple[raffle.Entry, int]], price: float) -> bytes:
 
 
 async def rafflerules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """For everyone. In a group it disappears after a minute, like /leaderboard."""
+    """For everyone. In a group the rules stay until someone asks again; then the older copy
+    is removed, so only one copy is ever in the chat."""
     msg = update.effective_message
-    if is_group(update):
-        await reply_temp(context, msg, raffle.rules_html(), MEDIUM)
-    else:
+    if not is_group(update):
         await msg.reply_text(raffle.rules_html(), parse_mode=ParseMode.HTML)
+        return
+    db = get_db(context)
+    key = f"rules_message:{msg.chat_id}"
+    try:
+        sent = await context.bot.send_message(msg.chat_id, raffle.rules_html(), parse_mode=ParseMode.HTML,
+                                              disable_web_page_preview=True)
+    except TelegramError as e:
+        log.warning("Couldn't post the raffle rules in chat %s: %s", msg.chat_id, e)
+        return
+    previous = db.get_state(key)
+    db.set_state(key, str(sent.message_id))
+    if previous:
+        await safe_delete(context, msg.chat_id, int(previous))
 
 
 # ---------------------------------------------------------------- ambassadors

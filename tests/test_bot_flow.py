@@ -1642,14 +1642,20 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     await h.send(ALICE, "/leaderboard")
     assert "Round complete (7 raids)" in tg.texts()[-1]
 
-    # /rafflerules: for everyone, says 75% (the real check is 65%), and disappears after a minute.
+    # /rafflerules: for everyone, says 75% (the real check is 65%). It stays in the chat until
+    # someone asks again; then the older copy is removed, so there's only ever one.
     tg.clear()
     await h.send(ALICE, "/rafflerules")
     rules = tg.of("sendMessage")[-1]
     assert int(rules["chat_id"]) == chat_id and "RAFFLE RULES" in rules["text"]
-    assert "at least 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
-    soon = [d for d in db.due_deletes(time.time() + 61) if d["kind"] == "temp" and d["chat_id"] == chat_id]
-    assert any(d["delete_at"] > time.time() + 55 for d in soon)  # the rules go after a minute
+    assert "comment on 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
+    assert "Ambassadors are not eligible for the raffle" in rules["text"]
+    first_rules = int(db.get_state(f"rules_message:{chat_id}"))
+    assert not any(d["message_id"] == first_rules for d in db.due_deletes(time.time() + 10 ** 9))  # no timer
+    tg.clear()
+    await h.send(BOB, "/rafflerules")
+    assert first_rules in [int(p["message_id"]) for p in tg.of("deleteMessage")]
+    assert int(db.get_state(f"rules_message:{chat_id}")) != first_rules
     tg.clear()
     await h.dm(ALICE, "/rafflerules")
     assert "RAFFLE RULES" in tg.texts()[-1]
