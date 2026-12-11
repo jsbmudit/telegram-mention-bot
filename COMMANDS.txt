@@ -25,8 +25,8 @@ FOR EVERYONE
 
 /rafflerules
     How the raffle works: how to earn tickets, rounds, who can enter,
-    prizes and how the draw is kept fair. In the group it disappears after
-    1 minute.
+    prizes and how the draw is kept fair. In the group the rules stay until someone
+    uses /rafflerules again; then the older copy is removed.
 
 /leaderboard
     The group's leaderboard, counting every raid since an admin last reset it
