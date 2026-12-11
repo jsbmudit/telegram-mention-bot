@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS groups (
     welcome_html  TEXT,
     last_tag_at   REAL NOT NULL DEFAULT 0,
     last_lb_week  TEXT,
-    lb_reset_at   REAL NOT NULL DEFAULT 0
+    lb_reset_at   REAL NOT NULL DEFAULT 0,
+    round_notified_for REAL
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -138,6 +139,32 @@ CREATE TABLE IF NOT EXISTS raid_replies (
     PRIMARY KEY (raid_id, tweet_id)
 );
 
+-- Members who don't take part in raffles (/ambassador). They still earn points.
+CREATE TABLE IF NOT EXISTS ambassadors (
+    chat_id  INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    added_at REAL NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+-- Every raffle drawn, with what's needed to check it: the drand round and its number,
+-- the entries (user ID and tickets, in ticket order) and the winners.
+CREATE TABLE IF NOT EXISTS raffles (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id      INTEGER NOT NULL,
+    drawn_at     REAL NOT NULL,
+    round_since  REAL NOT NULL,
+    raids        INTEGER NOT NULL,
+    total        REAL NOT NULL,
+    price        REAL NOT NULL,
+    max_wins     INTEGER NOT NULL,
+    drand_round  INTEGER NOT NULL,
+    randomness   TEXT NOT NULL,
+    entries_json TEXT NOT NULL,
+    winners_json TEXT NOT NULL,
+    started_by   INTEGER
+);
+
 -- Small bits of bot-wide state, such as when the last backup was sent.
 CREATE TABLE IF NOT EXISTS bot_state (
     key   TEXT PRIMARY KEY,
@@ -147,7 +174,8 @@ CREATE TABLE IF NOT EXISTS bot_state (
 
 DEFAULT_TEMPLATE = "default"
 
-_GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at"}
+_GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at",
+                 "round_notified_for"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
                 "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
@@ -189,6 +217,9 @@ class Database:
         if "lb_reset_at" not in group_cols:
             # When an admin last reset the leaderboard: only raids started after it count (0 = never).
             self.conn.execute("ALTER TABLE groups ADD COLUMN lb_reset_at REAL NOT NULL DEFAULT 0")
+        if "round_notified_for" not in group_cols:
+            # The round (its lb_reset_at) admins were last told is ready for a raffle.
+            self.conn.execute("ALTER TABLE groups ADD COLUMN round_notified_for REAL")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
@@ -650,3 +681,36 @@ class Database:
 
     def remove_scheduled(self, row_id: int) -> None:
         self._run("DELETE FROM scheduled_deletes WHERE id = ?", (row_id,))
+
+    # ------------------------------------------------------------ ambassadors and raffles
+
+    def find_member_id(self, chat_id: int, username: str) -> int | None:
+        """The Telegram user ID of @username in this group, if the bot has seen them."""
+        row = self._one(
+            "SELECT m.user_id FROM members m LEFT JOIN users u ON u.user_id = m.user_id "
+            "WHERE m.chat_id = ? AND m.user_id IS NOT NULL "
+            "AND lower(COALESCE(m.username, u.username)) = lower(?)",
+            (chat_id, username),
+        )
+        return row["user_id"] if row else None
+
+    def ambassadors(self, chat_id: int) -> set[int]:
+        return {r["user_id"] for r in self._all("SELECT user_id FROM ambassadors WHERE chat_id = ?", (chat_id,))}
+
+    def set_ambassador(self, chat_id: int, user_id: int, on: bool) -> bool:
+        """True if something changed."""
+        if on:
+            cur = self._run("INSERT OR IGNORE INTO ambassadors(chat_id, user_id, added_at) VALUES(?, ?, ?)",
+                            (chat_id, user_id, time.time()))
+        else:
+            cur = self._run("DELETE FROM ambassadors WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+        return cur.rowcount > 0
+
+    def save_raffle(self, **fields) -> int:
+        keys = ", ".join(fields)
+        marks = ", ".join("?" for _ in fields)
+        cur = self._run(f"INSERT INTO raffles({keys}) VALUES({marks})", tuple(fields.values()))
+        return cur.lastrowid
+
+    def raffles(self, chat_id: int) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM raffles WHERE chat_id = ? ORDER BY id", (chat_id,))

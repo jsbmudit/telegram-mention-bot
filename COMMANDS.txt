@@ -33,6 +33,7 @@ FOR EVERYONE
       Example: 5 raids in a row, miss 1, then 2 more = 2 + 1 streak points.
     Streak: how many raids in a row you're on right now. A raid that's still
     running doesn't break it if you haven't commented yet.
+    At the bottom: how far the raffle round is (like "5 of 7 raids, day 4 of 7").
 
 /raidhelp
     Shows the list of commands.
@@ -231,6 +232,48 @@ Weekly leaderboard
     addresses, for sending rewards.
 
 
+FOR ADMINS: RAFFLE
+------------------
+How rounds work
+    A round starts when the leaderboard is reset (a raffle resets it). It's
+    complete after at least 7 days AND at least 7 raids. The bot tells admins
+    privately when a round is complete. /leaderboard shows how far along it is.
+
+Who's in the draw
+    Registered members who joined at least 75% of the round's raids, rounded
+    down (5 of 7, 6 of 8, 7 of 10). Ambassadors are left out. Every leaderboard
+    point is one ticket.
+
+/raffle 60
+    Draws $60 in $5 tickets. One person can win at most 3 times ($15).
+    First it shows you privately who's in and how many tickets each has.
+    Nothing is posted until you press "Start the draw".
+    Then, live in the group:
+      1. The list of who's in, and the drand round that will pick the winners.
+         drand is a public random number nobody controls, not even the bot.
+      2. One spinning wheel per prize. Each ticket is its own slice, scattered
+         around the wheel. Under the winner: their tickets out of the total,
+         like "11 tickets out of 98". Each win takes that ticket off the wheel.
+      3. The results: who won how much.
+    You get the winners privately as a CSV, with Verona addresses and amounts
+    to pay, plus the round's final leaderboard. A new round starts.
+    It won't run while a raid is running or before the round is complete.
+    Takes about 2 minutes for 12 prizes.
+
+/raffle 50 5 2
+    Other amounts: $50 in $5 tickets, max 2 wins per person.
+
+/ambassador @name
+    Leaves someone out of raffles. They still earn points and show on the
+    leaderboard. Reply /ambassador to someone's message works too.
+
+/ambassador remove @name
+    Puts them back in the raffles.
+
+/ambassador
+    Lists the ambassadors.
+
+
 FOR THE BOT OWNER: BACKUPS
 --------------------------
 The owner is whoever's Telegram ID is set as BOT_OWNER_ID on the server.
@@ -291,5 +334,6 @@ AUTOMATIC THINGS
   Each one replaces the previous one and any "CHAT UNLOCKED" message, so only
   one "still ongoing" message shows. The count and time left update live
   until the next one. The final summary removes the last.
+- A private message to admins when a raffle round is complete.
 - Welcome message for new members, with a Register button.
 - New members are added to the tag list automatically, and people who leave are removed.

@@ -10,7 +10,7 @@ from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
 
-from . import core
+from . import core, raffle
 from .common import (
     MEDIUM, ANONYMOUS_ADMIN_BOT_ID, admin_ids, bot_link, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin,
 )
@@ -92,8 +92,10 @@ async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not is_group(update):
         await msg.reply_text("Use /leaderboard inside your group.")
         return
-    rows, since, raid_count = standings(get_db(context), msg.chat_id)
-    await reply_temp(context, msg, core.leaderboard_html(rows, since, raid_count, "Leaderboard"), MEDIUM)
+    db = get_db(context)
+    rows, since, raid_count = standings(db, msg.chat_id)
+    extra = raffle.round_line(raffle.round_status(db, msg.chat_id))
+    await reply_temp(context, msg, core.leaderboard_html(rows, since, raid_count, "Leaderboard", extra=extra), MEDIUM)
 
 
 async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -176,7 +178,8 @@ async def weekly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             continue
         try:
             await context.bot.send_message(
-                chat_id, core.leaderboard_html(rows, since, raid_count, "Weekly leaderboard"),
+                chat_id, core.leaderboard_html(rows, since, raid_count, "Weekly leaderboard",
+                                               extra=raffle.round_line(raffle.round_status(db, chat_id))),
                 parse_mode=ParseMode.HTML,
             )
         except TelegramError as e:
@@ -242,6 +245,12 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /raidcsv: the latest raid. /raidcsv 3: raid 3. /raidcsv all: every raid
 /raidcsv summary: everyone's points, raids and streaks since the last reset
 /resetleaderboard: start the leaderboard from zero (asks you to confirm)
+
+<b>Admins: raffle</b>
+/raffle 60: draw $60 in $5 tickets, max 3 wins each, live on a wheel (shows you who's in first)
+/raffle 50 5 2: $50 in $5 tickets, max 2 wins each
+A round needs 7+ days and 7+ raids. Entry: joined 75% of the round's raids. Points = tickets.
+/ambassador @name: leave someone out of raffles. /ambassador remove @name. /ambassador: list
 
 <b>Bot owner</b> (in a private chat with me)
 /backup: get a copy of all the bot's data now (it's also sent automatically every day)"""

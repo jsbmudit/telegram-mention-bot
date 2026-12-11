@@ -1,7 +1,7 @@
 # Raid Bot
 
 A Telegram bot for running X raids in a group. It tags everyone, posts and pins the raid message,
-tracks who comments on X, locks the chat until enough people comment, and keeps a leaderboard that admins can reset.
+tracks who comments on X, locks the chat until enough people comment, keeps a leaderboard, and draws raffles on a live spinning wheel.
 
 - What every command does: [COMMANDS.txt](COMMANDS.txt)
 - The full agreed feature list: [SPEC.md](SPEC.md)

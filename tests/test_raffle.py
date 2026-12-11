@@ -1,0 +1,130 @@
+import hashlib
+import io
+import random
+
+from PIL import Image
+
+from raidbot import raffle, wheel
+from raidbot.db import Database
+from raidbot.utils import bech32_encode, convert_bits
+
+CHAT = -100777
+DAY = 86400
+
+
+def wallet(n: int) -> str:
+    return bech32_encode("xion", convert_bits([n] * 20, 8, 5, True))
+
+
+def setup(tmp_path, raids=7, days_ago=8, name="r"):
+    """Members u1..u5 registered, u6 not; `raids` raids spread over the last `days_ago` days."""
+    db = Database(str(tmp_path / f"{name}.db"))
+    db.ensure_group(CHAT, "Test")
+    for i in range(1, 7):
+        db.upsert_user_profile(i, f"u{i}", f"U{i}")
+        db.upsert_member(CHAT, i, f"u{i}", f"U{i}")
+        if i <= 5:
+            db.register_user(i, f"u{i}", f"U{i}", f"x{i}", str(i), wallet(i))
+    import time
+    now = time.time()
+    out = []
+    for n in range(raids):
+        r = db.create_raid(CHAT, str(9000 + n), f"https://x.com/p/status/{9000 + n}", 1, 3600, n + 1)
+        started = now - days_ago * DAY + n * (days_ago * DAY / max(1, raids))
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?", (started, started + 3600, r["id"]))
+        db.finish_raid(r["id"], "test")
+        out.append(db.get_raid(r["id"]))
+    db.conn.commit()
+    return db, out
+
+
+def join(db, raid, user, after=3000):
+    db.add_engagement(raid["id"], user, f"t{user}-{raid['id']}", "u", raid["started_at"] + after)
+
+
+def test_round_rules_and_minimum(tmp_path):
+    assert [raffle.min_raids_to_enter(n) for n in (7, 8, 10, 12, 1)] == [5, 6, 7, 9, 1]
+
+    db, raids = setup(tmp_path, raids=6, days_ago=8)
+    s = raffle.round_status(db, CHAT)
+    assert s.raids == 6 and not s.ready  # 8 days but only 6 raids
+    assert "6 of 7 raids" in raffle.round_line(s) and "day 7 of 7" in raffle.round_line(s)
+
+    db2, _ = setup(tmp_path, raids=9, days_ago=3, name="b")
+    s2 = raffle.round_status(db2, CHAT)
+    assert s2.raids == 9 and not s2.ready  # 9 raids but only 3 days
+
+    db3, _ = setup(tmp_path, raids=7, days_ago=8, name="c")
+    s3 = raffle.round_status(db3, CHAT)
+    assert s3.ready and s3.min_raids_to_enter == 5 and "Round complete" in raffle.round_line(s3)
+
+    # After a reset (or a raffle), the round starts again from then.
+    import time
+    db3.set_group(CHAT, "lb_reset_at", time.time() - 60)
+    s4 = raffle.round_status(db3, CHAT)
+    assert s4.raids == 0 and not s4.ready and "day 1 of 7" in raffle.round_line(s4)
+
+
+def test_entries_exclude_ambassadors_unregistered_and_low_attendance(tmp_path):
+    db, raids = setup(tmp_path, raids=7, days_ago=8)
+    for r in raids:          # u1: all 7, fast on every raid
+        join(db, r, 1, after=60)
+    for r in raids[:5]:      # u2: exactly 5 of 7 (the minimum)
+        join(db, r, 2)
+    for r in raids[:4]:      # u3: 4 of 7, not enough
+        join(db, r, 3)
+    for r in raids:          # u4: all 7, but an ambassador
+        join(db, r, 4)
+    db.set_ambassador(CHAT, 4, True)
+    s = raffle.round_status(db, CHAT)
+    people = raffle.entries(db, CHAT, s)
+    assert [e.user_id for e in people] == [1, 2]
+    # u1: 7 raids + 7 fast + 3 streak bonus = 17 tickets. u2: 5 raids + 2 streak bonus = 7.
+    assert [e.tickets for e in people] == [17, 7]
+    assert people[0].wallet == wallet(1) and people[0].x_handle == "x1"
+    assert raffle.prize_capacity(people, 3) == 6
+    db.set_ambassador(CHAT, 4, False)
+    assert 4 in [e.user_id for e in raffle.entries(db, CHAT, s)]
+
+
+def test_draw_removes_winning_ticket_and_caps_wins():
+    people = [raffle.Entry(1, "a", 5, 7, None, None), raffle.Entry(2, "b", 3, 7, None, None),
+              raffle.Entry(3, "c", 1, 7, None, None)]
+    rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
+    draws = raffle.draw(people, rand, prizes=12, max_wins=2)
+    # 3 people, max 2 wins each, but c has only 1 ticket: at most 5 prizes can be won.
+    assert len(draws) == 5 == raffle.prize_capacity(people, 2)
+    totals = [d.total for d in draws]
+    assert totals[0] == 9
+    wins = {}
+    pool = raffle.ticket_pool(people)
+    for d in draws:
+        assert d.pool == pool and d.total == len(pool) and d.held == pool.count(d.user_id)
+        # Anyone can redo each pick: sha256("R:k") mod tickets left.
+        expect = int(hashlib.sha256(f"{rand}:{d.prize_no}".encode()).hexdigest(), 16) % len(pool)
+        assert d.ticket == expect and pool[d.ticket] == d.user_id
+        del pool[d.ticket]
+        wins[d.user_id] = wins.get(d.user_id, 0) + 1
+        if wins[d.user_id] == 2:
+            pool = [u for u in pool if u != d.user_id]
+    assert wins == {1: 2, 2: 2, 3: 1}
+    # The same number always gives the same draw.
+    assert [(d.user_id, d.ticket) for d in raffle.draw(people, rand, 12, 2)] == [(d.user_id, d.ticket) for d in draws]
+    res = raffle.results(people, draws)
+    assert [(e.user_id, n) for e, n in res] == [(1, 2), (2, 2), (3, 1)]
+
+
+def test_wheel_lands_on_the_winning_ticket():
+    owners = [1, 1, 1, 2, 2, 3]
+    names = {1: "mudit", 2: "alok", 3: "a_very_long_username_indeed"}
+    colors = {1: wheel.PALETTE[0], 2: wheel.PALETTE[1], 3: wheel.PALETTE[2]}
+    gif, png = wheel.render_spin(owners, names, colors, 5, "RAFFLE DRAW  ·  Prize 1 of 1", random.Random(1))
+    assert gif[:6] == b"GIF89a" and png[:8] == b"\x89PNG\r\n\x1a\n"
+    anim = Image.open(io.BytesIO(gif))
+    assert anim.n_frames == wheel.SPIN_FRAMES + 2
+    # One person's tickets are spread out, never side by side when it can be avoided.
+    order = wheel.scatter([1, 1, 1, 2, 2, 3, 4, 4], random.Random(3))
+    seq = [[1, 1, 1, 2, 2, 3, 4, 4][i] for i in order]
+    assert all(seq[i] != seq[(i + 1) % len(seq)] for i in range(len(seq)))
+    # A wheel with one ticket still works.
+    wheel.render_spin([7], {7: "solo"}, {7: wheel.PALETTE[0]}, 0, "x", random.Random(2))

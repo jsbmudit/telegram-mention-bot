@@ -157,6 +157,23 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - Every Monday (UTC) the leaderboard is posted in the group, and admins privately get the `/raidcsv summary` file with Verona addresses, for rewards.
 - `/resetleaderboard` (admin): asks the admin privately to confirm with buttons. On "Yes, reset", the admin gets the final standings as a CSV, then the leaderboard starts from zero. Nothing is deleted; past raids stay in `/raidcsv all`. A raid running at the time of the reset doesn't count on the new leaderboard.
 
+## 9b. Raffle
+
+- **Rounds.** A round is the time since the leaderboard was last reset. It's complete once it has lasted at least 7 days *and* had at least 7 raids: 7 days if raids are frequent, longer if they aren't.
+- When a round is complete, the bot tells the group's admins once, privately (checked every hour). `/leaderboard` also shows the round's progress ("5 of 7 raids · day 4 of 7") or that it's complete.
+- **Who's in.** Registered members of the group who joined at least 75% of the round's raids, rounded down (5 of 7, 6 of 8, 7 of 10). Ambassadors are left out. Every leaderboard point is one ticket. Winners of the last raffle can win again.
+- **`/raffle 60`** (admin): $60 in $5 tickets, max 3 wins ($15) per person. `/raffle 50 5 2` sets the amount, ticket price and max wins. At most 30 prizes per draw. It won't run while a raid is running, before the round is complete, or if nobody qualifies.
+- The admin first sees privately who's in, with tickets, and how many prizes can actually be won (if everyone left has hit the max, the rest isn't won). Nothing is posted until they press "Start the draw".
+- **The draw**, live in the group:
+  1. The bot posts who's in, with their tickets, and the drand round it will use: a public random number (drand quicknet, a new one every 3 seconds) that doesn't exist yet.
+  2. When that number comes out, every winner is decided from it. The raffle is saved and the leaderboard resets (a new round starts), before the show, so the result stands even if the bot restarts.
+  3. One spinning wheel per prize. Every ticket is its own thin slice, scattered around the wheel in its owner's colour. The bar under the wheel shows whose ticket is passing the arrow, then the winner and their tickets ("11 tickets out of 98"). Each win takes that ticket off the wheel; someone who reaches the max wins has all their tickets taken off. After each spin the animation is swapped for a still of the result, so it doesn't replay forever.
+  4. The results: each winner's wins, amount and starting tickets, the total, anything not won, and the drand round.
+  5. The admin who started it privately gets the winners CSV (Telegram username, X profile, Verona address, wins, amount, tickets) and the round's final leaderboard CSV.
+- If drand can't be reached, the draw is called off and nothing changes. The bot never falls back to its own random numbers.
+- **Checking a draw.** Tickets are numbered from 0 in the order of the posted list (most tickets first; each person's tickets together). For prize k, take drand's randomness R for that round (hex), compute sha256 of the text "R:k", read it as a number, and take it modulo the tickets left: that's the winning ticket among those left. Remove it (and all of a person's tickets once they reach the max) before the next prize. Every raffle is stored with its drand round, randomness, entries and winners.
+- **`/ambassador @name`** (admin): leaves someone out of raffles. They still earn points and show on the leaderboard. `/ambassador remove @name` undoes it, `/ambassador` on its own lists them. Replying `/ambassador` to someone's message works too. The summary CSV has an "ambassador" column.
+
 ## 10. X feed
 
 - `/feedon VeronaOfficial` (admin): posts that account's new X posts into the group. `all` at the end also includes replies and reposts.

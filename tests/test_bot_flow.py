@@ -86,7 +86,8 @@ class FakeTelegram(BaseRequest):
             return {"id": BOT_ID, "is_bot": True, "first_name": "Raid", "username": "raid_test_bot",
                     "can_join_groups": True, "can_read_all_group_messages": True,
                     "supports_inline_queries": False}
-        if name in ("sendMessage", "sendDocument", "sendPhoto", "editMessageText", "editMessageReplyMarkup"):
+        if name in ("sendMessage", "sendDocument", "sendPhoto", "editMessageText", "editMessageReplyMarkup",
+                    "sendAnimation", "editMessageMedia"):
             chat_id = int(p.get("chat_id", CHAT["id"]))
             chat = CHAT if chat_id < 0 else {"id": chat_id, "type": "private", "first_name": "x"}
             msg_id = int(p["message_id"]) if "message_id" in p else next(self.ids)
@@ -1527,4 +1528,151 @@ async def _leaderboard_summary_csv_and_reset(tmp_path):
     post = next(t for t in tg.texts() if "Weekly leaderboard" in t)
     assert "Since " in post and "1 raid" in post and "1. alice: 1 pt, 1 raid, streak 1" in post
     assert len(tg.of("sendDocument")) == 1 and "telegram_username" in tg.files[-1].decode("utf-8-sig")
+    await h.app.shutdown()
+
+
+def test_raffle_live_draw(tmp_path, monkeypatch):
+    asyncio.run(_raffle_live_draw(tmp_path, monkeypatch))
+
+
+async def _raffle_live_draw(tmp_path, monkeypatch):
+    import csv
+    import io
+    import raidbot.drand
+    import raidbot.h_raffle as hr
+    from raidbot import raffle
+
+    monkeypatch.setattr(hr, "SHOW_SECONDS", 0)
+    monkeypatch.setattr(hr, "GAP_SECONDS", 0)
+    monkeypatch.setattr(raidbot.drand, "future_round", lambda now=None, ahead=15: 4242)
+    rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
+    asked = []
+
+    async def fake_fetch(rnd, wait_up_to=90):
+        asked.append(rnd)
+        return rand
+    monkeypatch.setattr(raidbot.drand, "fetch_round", fake_fetch)
+
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    admin_dm = {"id": ADMIN["id"], "type": "private", "first_name": "Admin"}
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.send(BOB, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    await h.register(BOB, "bobx", wallet(2))
+
+    # Not ready: no raids yet. The admin is told privately why.
+    tg.clear()
+    await h.send(ADMIN, "/raffle 60")
+    assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
+
+    # 7 raids over 8 days. Alice joins all of them, Bob 5 (the minimum is 5 of 7).
+    raids = []
+    for n in range(7):
+        db.set_group(chat_id, "last_tag_at", 0)
+        await h.send(ADMIN, f"@raidall https://x.com/someone/status/{1861234567890000000 + n}")
+        raid = db.latest_raid(chat_id)
+        started = time.time() - 8 * 86400 + n * 86400
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?",
+                        (started, started + 3600, raid["id"]))
+        db.conn.commit()
+        raids.append(db.get_raid(raid["id"]))
+        db.add_engagement(raid["id"], 11, f"a{n}", "u", started + 60)
+        if n < 5:
+            db.add_engagement(raid["id"], 12, f"b{n}", "u", started + 3000)
+        if n < 6:
+            await h.send(ADMIN, "/endraid")
+
+    # A raid is still running: no raffle until it ends.
+    tg.clear()
+    await h.send(ADMIN, "/raffle 60")
+    assert any("Raid #7 is still running" in t for t in tg.texts())
+    await h.send(ADMIN, "/endraid")
+
+    # The hourly check tells admins once that the round is complete.
+    tg.clear()
+    await hr.round_job(h.ctx)
+    note = [p for p in tg.of("sendMessage") if "round is complete" in p["text"]]
+    assert len(note) == 1 and int(note[0]["chat_id"]) == ADMIN["id"] and "/raffle 60" in note[0]["text"]
+    tg.clear()
+    await hr.round_job(h.ctx)
+    assert tg.of("sendMessage") == []
+
+    # The leaderboard says the round is complete.
+    tg.clear()
+    await h.send(ALICE, "/leaderboard")
+    assert "Round complete (7 raids)" in tg.texts()[-1]
+
+    # Ambassadors: Bob is made one, then taken off again.
+    tg.clear()
+    await h.send(ADMIN, "/ambassador @bobby @nobody_here")
+    reply = tg.texts()[-1]
+    assert "Ambassadors added: bobby" in reply and "haven't seen @nobody_here" in reply
+    assert db.ambassadors(chat_id) == {12}
+    await h.send(ADMIN, "/ambassador remove @bobby")
+    assert db.ambassadors(chat_id) == set()
+
+    # Bad amounts get a clear answer.
+    tg.clear()
+    await h.send(ADMIN, "/raffle 62")
+    assert any("doesn't split into $5 tickets" in t for t in tg.texts())
+
+    # /raffle 60: the admin sees privately who's in before anything is posted in the group.
+    tg.clear()
+    await h.send(ADMIN, "/raffle 60")
+    ask = next(p for p in tg.of("sendMessage") if "<b>Raffle: $60</b>" in p["text"])
+    assert int(ask["chat_id"]) == ADMIN["id"]
+    assert "12 prizes of $5, max 3 wins ($15) per person" in ask["text"]
+    # Alice: 7 raids + 7 fast + 3 streak = 17 tickets. Bob: 5 raids + 2 streak = 7.
+    assert "1. alice: 17 tickets (7 raids)" in ask["text"] and "2. bobby: 7 tickets (5 raids)" in ask["text"]
+    assert "Only 6 prizes can be won" in ask["text"] and "$30 would be left over" in ask["text"]
+    assert not any(int(p["chat_id"]) == chat_id for p in tg.of("sendMessage"))
+
+    # Only an admin can start it.
+    await h.press(ALICE, f"raffle:go:{chat_id}:60:5:3", {"id": 11, "type": "private", "first_name": "Alice"})
+    assert db.raffles(chat_id) == []
+
+    # Started: the entry list and drand round go out first, then one spin per prize.
+    tg.clear()
+    tg.files.clear()
+    await h.press(ADMIN, f"raffle:go:{chat_id}:60:5:3", admin_dm)
+    group_msgs = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
+    intro = group_msgs[0]
+    assert "RAFFLE TIME" in intro and "drand round #4242" in intro and "24 tickets" in intro
+    assert "joined at least 5 of this round's 7 raids" in intro
+    assert asked == [4242]
+    spins = tg.of("sendAnimation")
+    swaps = tg.of("editMessageMedia")
+    assert len(spins) == 6 and len(swaps) == 6  # only 6 prizes can be won: 3 each
+    first = swaps[0]["media"]
+    first = json.loads(first) if isinstance(first, str) else first
+    assert "Prize 1 of 12" in first["caption"] and "tickets out of 24" in first["caption"]
+    results = group_msgs[-1]
+    assert "RAFFLE RESULTS" in results
+    assert "alice: 3 wins = $15 (17 tickets)" in results and "bobby: 3 wins = $15 (7 tickets)" in results
+    assert "$30 wasn't won" in results and "drand round #4242" in results
+
+    # Saved for checking later, and a new round has started.
+    saved = db.raffles(chat_id)
+    assert len(saved) == 1 and saved[0]["randomness"] == rand and saved[0]["drand_round"] == 4242
+    assert json.loads(saved[0]["entries_json"]) == [[11, 17], [12, 7]]
+    assert db.get_group(chat_id)["lb_reset_at"] > 0
+    assert raffle.round_status(db, chat_id).raids == 0
+
+    # The admin gets the winners (what to pay and where) and the round's final leaderboard.
+    docs = tg.of("sendDocument")
+    assert len(docs) == 2 and all(int(d["chat_id"]) == ADMIN["id"] for d in docs)
+    winners = list(csv.reader(io.StringIO(tg.files[-2].decode("utf-8-sig"))))
+    assert sum(1 for f in tg.files if bytes(f[:6]) == b"GIF89a") == 6  # one spin per prize
+    assert winners[0] == hr.WINNERS_CSV_HEADER
+    assert winners[1] == ["alice", "https://x.com/AliceX", wallet(1), "3", "15", "17"]
+    assert winners[2][0] == "bobby" and winners[2][4] == "15"
+
+    # The next /raffle has to wait for a new round.
+    tg.clear()
+    await h.send(ADMIN, "/raffle 60")
+    assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
     await h.app.shutdown()

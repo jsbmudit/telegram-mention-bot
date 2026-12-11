@@ -217,10 +217,14 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def leaderboard_html(rows: list[dict], since: float, raid_count: int, title: str, limit: int = 10) -> str:
+def leaderboard_html(rows: list[dict], since: float, raid_count: int, title: str, limit: int = 10,
+                     extra: str | None = None) -> str:
+    """The top of the leaderboard. `extra` is a line shown at the bottom, like the raffle round."""
     lines = [f"🏆 <b>{title}</b>", f"{_since_text(since)} · {_plural(raid_count, 'raid')}", ""]
     if not rows:
         lines.append("No raid comments yet.")
+        if extra:
+            lines += ["", extra]
         return "\n".join(lines)
     for i, s in enumerate(rows[:limit], 1):
         lines.append(
@@ -228,6 +232,8 @@ def leaderboard_html(rows: list[dict], since: float, raid_count: int, title: str
             f"{_plural(s['raids'], 'raid')}, streak {s['streak']}"
         )
     lines += ["", f"<i>{SCORING_LINE}</i>"]
+    if extra:
+        lines += ["", extra]
     return "\n".join(lines)
 
 
@@ -286,6 +292,7 @@ def raid_csv(db: Database, chat_id: int, raids) -> bytes:
 SUMMARY_CSV_HEADER = [
     "rank", "telegram_username", "x_profile", "verona_address", "registered", "points",
     "raids_joined", "fast_bonus", "streak_bonus", "current_streak", "best_streak", "avg_reply_time",
+    "ambassador",
 ]
 
 
@@ -304,6 +311,7 @@ def summary_csv(db: Database, chat_id: int, rows: list[dict], since: float, raid
     w.writerow(SUMMARY_CSV_HEADER)
     members = db.list_members(chat_id)
     registered = {m["user_id"]: m["registered"] for m in members if m["user_id"] is not None}
+    ambassadors = db.ambassadors(chat_id)
     scored = set()
     for i, s in enumerate(rows, 1):
         scored.add(s["user_id"])
@@ -312,6 +320,7 @@ def summary_csv(db: Database, chat_id: int, rows: list[dict], since: float, raid
             "yes" if registered.get(s["user_id"], 1) else "no",  # left the group since: they were registered
             s["points"], s["raids"], s["fast"], s["streak_bonus"], s["streak"], s["best_streak"],
             format_duration(s["total_time"] / s["raids"]) if s["raids"] else "",
+            "yes" if s["user_id"] in ambassadors else "no",
         )])
     rest = [m for m in members if m["user_id"] is None or m["user_id"] not in scored]
     rest.sort(key=lambda m: (not m["registered"], (m["username"] or m["name"] or "").lower()))
@@ -319,6 +328,7 @@ def summary_csv(db: Database, chat_id: int, rows: list[dict], since: float, raid
         w.writerow([csv_safe(v) for v in (
             "", telegram_label(m["username"], m["name"]), x_profile_link(m["x_handle"]), m["wallet"] or "",
             "yes" if m["registered"] else "no", 0, 0, 0, 0, 0, 0, "",
+            "yes" if m["user_id"] in ambassadors else "no",
         )])
     return buf.getvalue().encode("utf-8-sig")  # BOM so Excel reads it as UTF-8
 
