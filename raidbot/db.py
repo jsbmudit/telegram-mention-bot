@@ -480,7 +480,8 @@ class Database:
                    COALESCE(m.username, u.username) AS username,
                    COALESCE(m.name, u.first_name)   AS name,
                    u.x_handle, u.x_user_id, u.wallet,
-                   (u.registered_at IS NOT NULL)    AS registered
+                   (u.registered_at IS NOT NULL)    AS registered,
+                   u.registered_at, m.added_at
             FROM members m
             LEFT JOIN users u ON u.user_id = m.user_id
             WHERE m.chat_id = ?
@@ -607,6 +608,15 @@ class Database:
 
     def raid_replies(self, raid_id: int) -> list[sqlite3.Row]:
         return self._all("SELECT * FROM raid_replies WHERE raid_id = ? ORDER BY created_at", (raid_id,))
+
+    def last_raid_comments(self, chat_id: int) -> dict[int, float]:
+        """When each person in this group last commented on a raid (the raid's start time)."""
+        rows = self._all(
+            "SELECT e.user_id, MAX(r.started_at) AS last FROM engagements e JOIN raids r ON r.id = e.raid_id "
+            "WHERE r.chat_id = ? GROUP BY e.user_id",
+            (chat_id,),
+        )
+        return {r["user_id"]: r["last"] for r in rows}
 
     def engagement_count(self, raid_id: int) -> int:
         return self._one("SELECT COUNT(*) AS n FROM engagements WHERE raid_id = ?", (raid_id,))["n"]

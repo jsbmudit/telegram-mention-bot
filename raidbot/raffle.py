@@ -4,7 +4,8 @@
   It's complete once it has lasted at least 7 days AND had at least 7 raids.
 - Anyone registered in the group who joined at least 65% of the round's raids
   (rounded down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors.
-  Their points are their tickets.
+  Someone who registered during the round only counts the raids since they registered
+  (plus any earlier raid they still commented on). Their points are their tickets.
 - Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
   wheel, and someone who has won the most a person can win has all their tickets taken off.
 - Winners come from a drand random number R. Tickets are numbered from 0 in the order
@@ -72,15 +73,28 @@ class Entry:
     user_id: int
     name: str        # Telegram username or name, never pinging
     tickets: int
-    raids: int
+    raids: int       # raids they joined this round
     x_handle: str | None
     wallet: str | None
+    counted: int = 0  # the round's raids that count for them: all of them, or those since they registered
+
+
+def raids_counted(raids: list, registered_at: float | None, joined: set) -> int:
+    """How many of the round's raids count for someone: those that started after they registered,
+    plus any earlier one they still commented on. Someone registered before the round gets them all."""
+    since = registered_at or 0
+    return sum(1 for r in raids if r["started_at"] >= since or r["id"] in joined)
 
 
 def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
     """Everyone in the draw, most tickets first. Registered members of the group who joined
-    enough of the round's raids, except ambassadors."""
+    enough of the raids that count for them, except ambassadors."""
     rows = {r["user_id"]: r for r in core.leaderboard(db, chat_id, status.since)}
+    raids = db.raids_since(chat_id, status.since)
+    joined_by: dict[int, set] = {}
+    for r in raids:
+        for e in db.engagements(r["id"]):
+            joined_by.setdefault(e["user_id"], set()).add(r["id"])
     ambassadors = db.ambassadors(chat_id)
     out = []
     for m in db.list_members(chat_id):
@@ -88,10 +102,11 @@ def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
         if uid is None or not m["registered"] or uid in ambassadors or uid not in rows:
             continue
         r = rows[uid]
-        if r["raids"] < status.min_raids_to_enter or r["points"] < 1:
+        counted = raids_counted(raids, m["registered_at"], joined_by.get(uid, set()))
+        if r["raids"] < min_raids_to_enter(counted, status.percent) or r["points"] < 1:
             continue
         out.append(Entry(uid, m["username"] or m["name"] or "member", r["points"], r["raids"],
-                         m["x_handle"], m["wallet"]))
+                         m["x_handle"], m["wallet"], counted))
     out.sort(key=lambda e: (-e.tickets, e.user_id))
     return out
 
@@ -170,7 +185,8 @@ def rules_html() -> str:
         "",
         "<b>Who can enter</b>",
         "• Register with /register (X account and Verona address)",
-        f"• Comment on at least {RULES_PERCENT}% of the round's raids",
+        f"• Comment on at least {RULES_PERCENT}% of the round's raids (joined mid-round? only raids since you "
+        "registered count)",
         "• Ambassadors are not eligible for the raffle",
         "",
         "<b>Prizes</b>",

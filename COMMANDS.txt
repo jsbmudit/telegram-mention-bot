@@ -147,6 +147,14 @@ FOR ADMINS: SETUP
 /members
     Shows how many members the bot knows, and who isn't registered yet.
 
+/inactive
+/inactive 14
+    Sent to you privately: who hasn't commented on any raid in the last 14
+    days (or the number of days you give), so you know who to remove.
+    Grouped into registered (with when they last raided), not registered,
+    and ambassadors. Admins are left out. People who joined within those
+    days are listed apart as new, since they haven't had the full time yet.
+
 /settemplate
 /settemplate fun
     Saves a raid template. Without a name it's the default template; with a name
@@ -251,7 +259,8 @@ How rounds work
 
 Who's in the draw
     Registered members who joined at least 65% of the round's raids, rounded
-    down (4 of 7, 5 of 8, 7 of 11). Ambassadors are left out. Every leaderboard
+    down (4 of 7, 5 of 8, 7 of 11). Someone who registered during the round
+    only needs that share of the raids since they registered. Ambassadors are left out. Every leaderboard
     point is one ticket. The share can be changed on the server
     (RAFFLE_ENTRY_PERCENT) when the group grows.
     Members are told 75% (in /rafflerules, /leaderboard and the results).

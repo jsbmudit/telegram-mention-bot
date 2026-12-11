@@ -81,15 +81,15 @@ def _blocked(db, chat_id: int, context) -> str | None:
                 f"day {day} of {raffle.ROUND_MIN_DAYS}. A round needs at least "
                 f"{raffle.ROUND_MIN_DAYS} days and {raffle.ROUND_MIN_RAIDS} raids.")
     if not raffle.entries(db, chat_id, status):
-        return (f"Nobody qualifies: you need to join at least {status.min_raids_to_enter} of the round's "
-                f"{status.raids} raids.")
+        return (f"Nobody qualifies yet: nobody joined at least {status.percent}% of the round's raids "
+                f"({status.min_raids_to_enter} of {status.raids}, or of the raids since they registered).")
     return None
 
 
 def _entry_lines(people: list[raffle.Entry], with_raids: bool = False) -> list[str]:
     lines = []
     for i, e in enumerate(people[:MAX_LISTED], 1):
-        extra = f" ({e.raids} raids)" if with_raids else ""
+        extra = f" ({e.raids} of {e.counted} raids)" if with_raids else ""
         lines.append(f"{i}. {html.escape(e.name)}: {e.tickets} ticket{'' if e.tickets == 1 else 's'}{extra}")
     if len(people) > MAX_LISTED:
         lines.append(f"and {len(people) - MAX_LISTED} more")
@@ -121,6 +121,7 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"{prizes} prizes of {raffle.money(price)}, max {max_wins} wins ({raffle.money(price * max_wins)}) per person.",
         f"Round: {status.raids} raids over {int(status.days)} days. To enter: joined at least "
         f"{status.min_raids_to_enter} of them ({status.percent}%, the rules say {raffle.RULES_PERCENT}%). "
+        "People who registered during the round only need that share of the raids since they registered. "
         "Ambassadors are left out.",
         "",
         f"<b>In the draw: {len(people)} {'person' if len(people) == 1 else 'people'}, {tickets} tickets</b>",

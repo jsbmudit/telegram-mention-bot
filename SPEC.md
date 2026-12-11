@@ -20,6 +20,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - People with no Telegram username can't be preloaded. They're added the first time they message.
 - `/removeuser @name` (admin): takes someone off the tag list.
 - `/members` (admin): shows who is and isn't registered.
+- `/inactive` or `/inactive 14` (admin, sent privately): who hasn't commented on any raid in that many days (14 by default), for clearing out inactive members. Grouped as registered (with when they last commented, or "never"), not registered (they can't be tracked), and ambassadors. Admins and the bot are left out. People the bot first saw within those days are listed apart as new, not counted yet. If there were no raids in that time, it says so. Names open the person's profile when tapped; nobody is notified.
 
 ## 2. Registration
 
@@ -162,7 +163,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 - **Rounds.** A round is the time since the leaderboard was last reset. It's complete once it has lasted at least 7 days *and* had at least 7 raids: 7 days if raids are frequent, longer if they aren't.
 - When a round is complete, the bot tells the group's admins once, privately (checked every hour). `/leaderboard` also shows the round's progress ("5 of 7 raids · day 4 of 7") or that it's complete.
-- **Who's in.** Registered members of the group who joined at least 65% of the round's raids, rounded down (4 of 7, 5 of 8, 7 of 11). The share is the server setting `RAFFLE_ENTRY_PERCENT` (default 65).
+- **Who's in.** Registered members of the group who joined at least 65% of the round's raids, rounded down (4 of 7, 5 of 8, 7 of 11). Someone who registered during the round only needs that share of the raids since they registered, plus any earlier raid they still commented on (a registration date never changes, even if they register again). The share is the server setting `RAFFLE_ENTRY_PERCENT` (default 65).
 - **What members are told.** The rules say 75%. The lower real check is on purpose while the group grows, so it's never shown to members: `/rafflerules`, the round line on `/leaderboard`, the results and `/raidhelp` say 75%, and the draw announcement says the people listed "joined enough" of the round's raids. Only the admin's private preview shows the real minimum.
 - **`/rafflerules`** (everyone): the raffle rules: earning tickets, rounds, who can enter, prizes and the fair draw. In a group the rules stay until someone runs `/rafflerules` again; then the older copy is deleted, so there's only ever one copy in the chat (remembered across restarts). Ambassadors are left out. Every leaderboard point is one ticket. Winners of the last raffle can win again.
 - **`/raffle 60`** (admin): $60 in $5 tickets, max 3 wins ($15) per person. `/raffle 50 5 2` sets the amount, ticket price and max wins. At most 30 prizes per draw. It won't run while a raid is running, before the round is complete, or if nobody qualifies.

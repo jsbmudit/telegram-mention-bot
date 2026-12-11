@@ -27,6 +27,7 @@ def setup(tmp_path, raids=7, days_ago=8, name="r"):
             db.register_user(i, f"u{i}", f"U{i}", f"x{i}", str(i), wallet(i))
     import time
     now = time.time()
+    db.conn.execute("UPDATE users SET registered_at = ?", (now - 60 * DAY,))  # registered long before the round
     out = []
     for n in range(raids):
         r = db.create_raid(CHAT, str(9000 + n), f"https://x.com/p/status/{9000 + n}", 1, 3600, n + 1)
@@ -155,3 +156,26 @@ def test_whole_draw_as_one_video():
         info = subprocess.run([wheel.ffmpeg_exe(), "-hide_banner", "-i", fh.name], capture_output=True, text=True).stderr
     h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info).groups()
     assert abs(int(h) * 3600 + int(m) * 60 + float(sec) - seconds) < 0.3
+
+
+def test_joining_mid_round_only_counts_raids_since_registering(tmp_path):
+    import time
+    db, raids = setup(tmp_path, raids=8, days_ago=8)  # one raid a day
+    # u5 registers on day 4: raids 5 to 8 count for them (4 raids). They join 3 of those: 3 of 4 is enough.
+    db.conn.execute("UPDATE users SET registered_at = ? WHERE user_id = 5", (raids[4]["started_at"] - 60,))
+    db.conn.commit()
+    for r in raids[5:]:
+        join(db, r, 5)
+    # u1 was registered all along: 3 of 8 isn't enough (65% of 8 is 5).
+    for r in raids[5:]:
+        join(db, r, 1)
+    s = raffle.round_status(db, CHAT)
+    people = {e.user_id: e for e in raffle.entries(db, CHAT, s)}
+    assert set(people) == {5}
+    assert (people[5].raids, people[5].counted) == (3, 4)
+    # A raid from before they registered that they still commented on counts for them too.
+    join(db, raids[2], 5)
+    people = {e.user_id: e for e in raffle.entries(db, CHAT, s)}
+    assert (people[5].raids, people[5].counted) == (4, 5)
+    assert raffle.raids_counted(raids, None, set()) == 8
+    assert raffle.raids_counted(raids, time.time(), set()) == 0
