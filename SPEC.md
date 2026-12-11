@@ -136,22 +136,26 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 ## 8. CSV reports (admins only, sent privately)
 
-- `/raidcsv` gets the latest raid, `/raidcsv 3` gets a specific raid, and `/raidcsv all` gets every raid.
+- `/raidcsv` gets the latest raid, `/raidcsv 3` gets a specific raid, and `/raidcsv all` gets every raid (including raids from before a leaderboard reset).
 - The bot deletes the command from the group and sends the file to the admin in a private chat. Each admin presses Start on the bot once.
 - Layout: the raid number, raid link and start time are listed once at the top of the file. Below them is one row per member.
 - Member columns: Telegram username, link to their X profile, Verona address, registered yes/no, raided yes/no, reply link, reply time, time after raid start.
 - People with no Telegram username show their Telegram display name instead.
 - `/raidcsv all` repeats this block for each raid, with an empty row between raids.
+- `/raidcsv summary` is the whole leaderboard since the last reset: one row per person in the group. At the top: the reset date (or "the first raid"), how many raids count, and the scoring. Columns: rank, Telegram username, X profile link, Verona address, registered, points, raids joined, fast bonus, streak bonus, current streak, best streak, average reply time. People with points come first, ranked; everyone else in the group follows with zeros (registered first), so it's clear who hasn't joined. People who scored but have since left the group are kept.
 
 ## 9. Leaderboard
 
+- The leaderboard counts every raid started since an admin last reset it (all raids if it was never reset).
 - Scoring:
   - 1 point per raid joined
   - +1 bonus for commenting within 10 minutes
-  - a streak counts consecutive raids joined
-- Weeks run Monday to Sunday, UTC. The leaderboard is posted in the group automatically every Monday.
-- `/leaderboard` shows the current week.
-- Admins privately get a CSV of the top 5 with Verona addresses, for rewards. Its columns: rank, Telegram username, link to their X profile, Verona address, points, raids joined, fast bonuses, streak.
+  - +1 for every 2 raids joined in a row. A missed raid starts the count again, so 5 in a row, a miss, then 2 more gives 2 + 1 streak points.
+  - a raid that is still running only counts once joined; not having joined it yet doesn't break a streak
+- The streak shown is the run someone is on right now. Ties are broken by streak, then by average reply time.
+- `/leaderboard` shows the top 10, how many raids count, and the scoring.
+- Every Monday (UTC) the leaderboard is posted in the group, and admins privately get the `/raidcsv summary` file with Verona addresses, for rewards.
+- `/resetleaderboard` (admin): asks the admin privately to confirm with buttons. On "Yes, reset", the admin gets the final standings as a CSV, then the leaderboard starts from zero. Nothing is deleted; past raids stay in `/raidcsv all`. A raid running at the time of the reset doesn't count on the new leaderboard.
 
 ## 10. X feed
 

@@ -24,10 +24,15 @@ FOR EVERYONE
     (private chat with the bot) Shows the X account and Verona address you registered.
 
 /leaderboard
-    This week's leaderboard for the group.
-    Points: 1 per raid you comment on, +1 extra if you comment within 10 minutes.
-    Streak: how many raids in a row you've joined.
-    Weeks run Monday to Sunday (UTC).
+    The group's leaderboard, counting every raid since an admin last reset it
+    (see /resetleaderboard). Shows the top 10.
+    Points:
+      1 per raid you comment on
+      +1 extra if you comment within 10 minutes
+      +1 for every 2 raids in a row. Missing a raid starts the count again.
+      Example: 5 raids in a row, miss 1, then 2 more = 2 + 1 streak points.
+    Streak: how many raids in a row you're on right now. A raid that's still
+    running doesn't break it if you haven't commented yet.
 
 /raidhelp
     Shows the list of commands.
@@ -194,7 +199,7 @@ Press Start on @raids_bot once so it can message you.
     CSV of raid number 3 (raid numbers are shown in each raid summary).
 
 /raidcsv all
-    CSV of every raid in one file.
+    CSV of every raid in one file, even raids from before a leaderboard reset.
 
     The raid number, raid link and start time are listed once at the top.
     Below that is one row per member with these columns: Telegram username,
@@ -203,10 +208,27 @@ Press Start on @raids_bot once so it can message you.
     People with no Telegram username show their Telegram name instead.
     With /raidcsv all, each raid gets its own block, with an empty row between.
 
+/raidcsv summary
+    The whole leaderboard as a CSV: one row per person in the group, with
+    totals over every raid since the last reset. People with points come first,
+    ranked. Everyone else in the group follows with zeros, registered or not.
+    At the top: the date of the last reset, how many raids count, and the scoring.
+    Columns: rank, Telegram username, X profile link, Verona address,
+    registered, points, raids joined, fast bonus, streak bonus,
+    current streak, best streak, average reply time.
+
+/resetleaderboard
+    Starts the leaderboard from zero. The bot asks you privately to confirm
+    first, then sends you the final standings as a CSV before resetting.
+    Only raids started after the reset count. Nothing is deleted: /raidcsv
+    still has every past raid. A raid that's running during the reset doesn't
+    count on the new leaderboard.
+
 Weekly leaderboard
-    Posted in the group automatically every Monday (UTC).
-    Every admin who has pressed Start on the bot also gets a private CSV of the
-    top 5, with their X profile links and Verona addresses, for sending rewards.
+    Posted in the group automatically every Monday (UTC): the standings since
+    the last reset. Every admin who has pressed Start on the bot also gets the
+    full /raidcsv summary file privately, with X profile links and Verona
+    addresses, for sending rewards.
 
 
 FOR THE BOT OWNER: BACKUPS

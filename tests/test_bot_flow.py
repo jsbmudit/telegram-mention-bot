@@ -1443,3 +1443,88 @@ async def _final_check_failure_still_credits(tmp_path):
     ids = {r["tweet_id"] for r in db.raid_replies(raid2["id"])}
     assert "8199" in ids and len(ids) >= 4  # the older reply arrived; at most 2 same-second extras skipped
     await h.app.shutdown()
+
+
+def test_leaderboard_summary_csv_and_reset(tmp_path):
+    asyncio.run(_leaderboard_summary_csv_and_reset(tmp_path))
+
+
+async def _leaderboard_summary_csv_and_reset(tmp_path):
+    import csv
+    import io
+    from raidbot.h_reports import weekly_job
+
+    h = Harness(tmp_path)
+    tg, db = h.tg, h.db
+    await h.start()
+    chat_id = CHAT["id"]
+    admin_dm = {"id": ADMIN["id"], "type": "private", "first_name": "Admin"}
+    await h.send(ADMIN, "/addusers @alice @bobby")
+    await h.send(ALICE, "gm")
+    await h.register(ALICE, "alicex", wallet(1))
+    for n in range(2):  # two raids in a row for Alice, both within 10 minutes
+        db.set_group(chat_id, "last_tag_at", 0)
+        await h.send(ADMIN, f"@raidall https://x.com/someone/status/{1861234567890000000 + n}")
+        raid = db.latest_raid(chat_id)
+        db.add_engagement(raid["id"], 11, f"r{n}", "u", raid["started_at"] + 30)
+        await h.send(ADMIN, "/endraid")
+
+    # /leaderboard: 2 raids + 2 fast + 1 for two in a row = 5.
+    tg.clear()
+    await h.send(ALICE, "/leaderboard")
+    board = tg.texts()[-1]
+    assert "All raids so far · 2 raids" in board and "1. alice: 5 pts, 2 raids, streak 2" in board
+
+    # /raidcsv summary: sent privately, everyone in the group listed.
+    tg.clear()
+    tg.files.clear()
+    await h.send(ADMIN, "/raidcsv summary")
+    docs = tg.of("sendDocument")
+    assert len(docs) == 1 and int(docs[0]["chat_id"]) == ADMIN["id"]
+    rows = list(csv.reader(io.StringIO(tg.files[-1].decode("utf-8-sig"))))
+    names = [r[1] for r in rows[5:]]
+    assert names[0] == "alice" and rows[5][5] == "5" and "bobby" in names
+
+    # A non-admin can't reset, and nothing is reset until the admin confirms.
+    tg.clear()
+    await h.send(ALICE, "/resetleaderboard")
+    assert not any("Reset the leaderboard" in t for t in tg.texts())
+    await h.send(ADMIN, "/resetleaderboard")
+    ask = next(p for p in tg.of("sendMessage") if "Reset the leaderboard?" in p["text"])
+    assert int(ask["chat_id"]) == ADMIN["id"]  # asked privately
+    assert db.get_group(chat_id)["lb_reset_at"] == 0
+    await h.press(ADMIN, "lbreset:no", admin_dm)
+    assert db.get_group(chat_id)["lb_reset_at"] == 0
+    await h.press(ALICE, f"lbreset:{chat_id}", {"id": 11, "type": "private", "first_name": "Alice"})
+    assert db.get_group(chat_id)["lb_reset_at"] == 0
+
+    # Confirmed: the admin gets the final standings, then everyone starts from zero.
+    tg.clear()
+    tg.files.clear()
+    await h.press(ADMIN, f"lbreset:{chat_id}", admin_dm)
+    assert db.get_group(chat_id)["lb_reset_at"] > 0
+    assert any("Leaderboard reset" in p.get("text", "") for p in tg.of("editMessageText"))
+    assert len(tg.of("sendDocument")) == 1 and "alice" in tg.files[-1].decode("utf-8-sig")
+    tg.clear()
+    await h.send(ALICE, "/leaderboard")
+    assert "0 raids" in tg.texts()[-1] and "No raid comments yet." in tg.texts()[-1]
+    # Past raids are still in the full report.
+    tg.clear()
+    tg.files.clear()
+    await h.send(ADMIN, "/raidcsv all")
+    assert tg.files and tg.files[-1].decode("utf-8-sig").count("raid_no") == 2
+
+    # A new raid after the reset counts. The Monday post shows the standings since the reset,
+    # and admins get the full summary CSV.
+    db.set_group(chat_id, "last_tag_at", 0)
+    await h.send(ADMIN, "@raidall https://x.com/someone/status/1861234567890009999")
+    raid = db.latest_raid(chat_id)
+    db.add_engagement(raid["id"], 11, "r3", "u", raid["started_at"] + 900)
+    db.set_group(chat_id, "last_lb_week", "2000-01-01")
+    tg.clear()
+    tg.files.clear()
+    await weekly_job(h.ctx)
+    post = next(t for t in tg.texts() if "Weekly leaderboard" in t)
+    assert "Since " in post and "1 raid" in post and "1. alice: 1 pt, 1 raid, streak 1" in post
+    assert len(tg.of("sendDocument")) == 1 and "telegram_username" in tg.files[-1].decode("utf-8-sig")
+    await h.app.shutdown()

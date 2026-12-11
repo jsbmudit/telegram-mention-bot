@@ -4,11 +4,11 @@ summaries, leaderboard and CSV files. Kept apart from Telegram so it can be test
 import csv
 import io
 import time
-from datetime import timedelta
+from datetime import datetime, timezone
 
 from .db import Database
 from .utils import (
-    chunk, csv_safe, format_duration, mention_html, minutes_left, plain_name, utc_str, week_start,
+    chunk, csv_safe, format_duration, mention_html, minutes_left, plain_name, utc_str,
 )
 from .xapi import Reply
 
@@ -160,57 +160,74 @@ def raid_update_html(db: Database, raid, now: float, tracking_on: bool) -> str:
 
 # ---------------------------------------------------------------- leaderboard
 
-def leaderboard(db: Database, chat_id: int, start: float, end: float) -> list[dict]:
-    """Points: 1 per raid joined, +1 if within 10 minutes. Streak: raids in a row."""
-    week_raids = db.raids_between(chat_id, start, end)
+STREAK_BONUS_EVERY = 2  # +1 point for every this many raids joined in a row
+SCORING_LINE = "1 pt per raid, +1 within 10 min, +1 for every 2 raids in a row"
+
+
+def leaderboard(db: Database, chat_id: int, since: float = 0) -> list[dict]:
+    """Scores over every raid started since the last reset (`since`), best first.
+
+    Points: 1 per raid joined, +1 for commenting within 10 minutes, and +1 for
+    every 2 raids joined in a row. A missed raid restarts the run, so 5 in a row,
+    a miss, then 2 more gives 2 + 1 streak points. A raid that is still running
+    only counts once they've joined it: not having joined it yet breaks nothing.
+    """
+    raids = db.raids_since(chat_id, since)
+    joined: list[tuple] = []  # (raid, {user_id: engagement}), oldest first
     scores: dict[int, dict] = {}
-    for raid in week_raids:
-        for e in db.engagements(raid["id"]):
+    for raid in raids:
+        engaged = {e["user_id"]: e for e in db.engagements(raid["id"])}
+        joined.append((raid, engaged))
+        for e in engaged.values():
             s = scores.setdefault(e["user_id"], {
                 "user_id": e["user_id"], "username": e["username"], "name": e["first_name"],
                 "x_handle": e["x_handle"], "wallet": e["wallet"],
-                "points": 0, "raids": 0, "fast": 0, "total_time": 0.0,
+                "points": 0, "raids": 0, "fast": 0, "streak_bonus": 0,
+                "streak": 0, "best_streak": 0, "total_time": 0.0,
             })
             took = max(0.0, e["replied_at"] - raid["started_at"])
             s["raids"] += 1
-            s["points"] += 1
             s["total_time"] += took
             if took <= FAST_BONUS_SECONDS:
                 s["fast"] += 1
-                s["points"] += 1
 
-    # Current streak: raids joined in a row, newest first. A raid that is
-    # still running only counts if they already joined it.
-    all_raids = list(reversed(db.list_raids(chat_id)))
-    joined = {r["id"]: {e["user_id"] for e in db.engagements(r["id"])} for r in all_raids}
     for s in scores.values():
-        streak = 0
-        for r in all_raids:
-            if s["user_id"] in joined[r["id"]]:
-                streak += 1
-            elif r["status"] == "active":
-                continue
-            else:
-                break
-        s["streak"] = streak
+        run = 0
+        for raid, engaged in joined:
+            if s["user_id"] in engaged:
+                run += 1
+                s["best_streak"] = max(s["best_streak"], run)
+                if run % STREAK_BONUS_EVERY == 0:
+                    s["streak_bonus"] += 1
+            elif raid["status"] != "active":
+                run = 0
+        s["streak"] = run  # the run they're on right now
+        s["points"] = s["raids"] + s["fast"] + s["streak_bonus"]
 
     rows = list(scores.values())
     rows.sort(key=lambda s: (-s["points"], -s["streak"], s["total_time"] / max(1, s["raids"])))
     return rows
 
 
-def leaderboard_html(rows: list[dict], start: float, title: str, limit: int = 10) -> str:
-    ws = week_start(start)
-    we = ws + timedelta(days=6)
-    lines = [f"<b>{title}</b>", f"{ws:%b %d} to {we:%b %d} (UTC)", ""]
+def _since_text(since: float) -> str:
+    return f"Since {datetime.fromtimestamp(since, timezone.utc):%b %d} (UTC)" if since else "All raids so far"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def leaderboard_html(rows: list[dict], since: float, raid_count: int, title: str, limit: int = 10) -> str:
+    lines = [f"🏆 <b>{title}</b>", f"{_since_text(since)} · {_plural(raid_count, 'raid')}", ""]
     if not rows:
-        lines.append("No raid comments yet this week.")
+        lines.append("No raid comments yet.")
         return "\n".join(lines)
     for i, s in enumerate(rows[:limit], 1):
         lines.append(
-            f"{i}. {plain_name(s['username'], s['name'])}: {s['points']} pts, "
-            f"{s['raids']} raids, streak {s['streak']}"
+            f"{i}. {plain_name(s['username'], s['name'])}: {_plural(s['points'], 'pt')}, "
+            f"{_plural(s['raids'], 'raid')}, streak {s['streak']}"
         )
+    lines += ["", f"<i>{SCORING_LINE}</i>"]
     return "\n".join(lines)
 
 
@@ -266,17 +283,44 @@ def raid_csv(db: Database, chat_id: int, raids) -> bytes:
     return buf.getvalue().encode("utf-8-sig")  # BOM so Excel reads it as UTF-8
 
 
-def top_csv(rows: list[dict], limit: int = 5) -> bytes:
+SUMMARY_CSV_HEADER = [
+    "rank", "telegram_username", "x_profile", "verona_address", "registered", "points",
+    "raids_joined", "fast_bonus", "streak_bonus", "current_streak", "best_streak", "avg_reply_time",
+]
+
+
+def summary_csv(db: Database, chat_id: int, rows: list[dict], since: float, raid_count: int) -> bytes:
+    """The whole leaderboard since the last reset: one row per person in the group.
+
+    People with points come first, ranked. Then everyone else in the group with zeros,
+    registered or not, so it's clear who hasn't joined any raid.
+    """
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["rank", "telegram_username", "x_profile", "verona_address",
-                "points", "raids_joined", "fast_bonuses", "streak"])
-    for i, s in enumerate(rows[:limit], 1):
+    w.writerow(["leaderboard_since", utc_str(since) if since else "the first raid"])
+    w.writerow(["raids_counted", raid_count])
+    w.writerow(["scoring", SCORING_LINE])
+    w.writerow([])
+    w.writerow(SUMMARY_CSV_HEADER)
+    members = db.list_members(chat_id)
+    registered = {m["user_id"]: m["registered"] for m in members if m["user_id"] is not None}
+    scored = set()
+    for i, s in enumerate(rows, 1):
+        scored.add(s["user_id"])
         w.writerow([csv_safe(v) for v in (
             i, telegram_label(s["username"], s["name"]), x_profile_link(s["x_handle"]), s["wallet"] or "",
-            s["points"], s["raids"], s["fast"], s["streak"],
+            "yes" if registered.get(s["user_id"], 1) else "no",  # left the group since: they were registered
+            s["points"], s["raids"], s["fast"], s["streak_bonus"], s["streak"], s["best_streak"],
+            format_duration(s["total_time"] / s["raids"]) if s["raids"] else "",
         )])
-    return buf.getvalue().encode("utf-8-sig")
+    rest = [m for m in members if m["user_id"] is None or m["user_id"] not in scored]
+    rest.sort(key=lambda m: (not m["registered"], (m["username"] or m["name"] or "").lower()))
+    for m in rest:
+        w.writerow([csv_safe(v) for v in (
+            "", telegram_label(m["username"], m["name"]), x_profile_link(m["x_handle"]), m["wallet"] or "",
+            "yes" if m["registered"] else "no", 0, 0, 0, 0, 0, 0, "",
+        )])
+    return buf.getvalue().encode("utf-8-sig")  # BOM so Excel reads it as UTF-8
 
 
 def now() -> float:

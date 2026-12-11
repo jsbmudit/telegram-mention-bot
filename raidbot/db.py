@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS groups (
     template_html TEXT,
     welcome_html  TEXT,
     last_tag_at   REAL NOT NULL DEFAULT 0,
-    last_lb_week  TEXT
+    last_lb_week  TEXT,
+    lb_reset_at   REAL NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -146,7 +147,7 @@ CREATE TABLE IF NOT EXISTS bot_state (
 
 DEFAULT_TEMPLATE = "default"
 
-_GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week"}
+_GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
                 "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
@@ -184,6 +185,10 @@ class Database:
         if "bot_message" not in raid_cols:
             # 1 if the bot posted the raid's message (updates reply to it), 0 if it's someone's own message.
             self.conn.execute("ALTER TABLE raids ADD COLUMN bot_message INTEGER NOT NULL DEFAULT 1")
+        group_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(groups)")}
+        if "lb_reset_at" not in group_cols:
+            # When an admin last reset the leaderboard: only raids started after it count (0 = never).
+            self.conn.execute("ALTER TABLE groups ADD COLUMN lb_reset_at REAL NOT NULL DEFAULT 0")
         feed_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(feeds)")}
         if "pin" not in feed_cols:
             self.conn.execute("ALTER TABLE feeds ADD COLUMN pin INTEGER NOT NULL DEFAULT 0")
@@ -503,10 +508,11 @@ class Database:
             "SELECT * FROM raids WHERE status = 'active' AND chat_id = ? ORDER BY started_at", (chat_id,)
         )
 
-    def raids_between(self, chat_id: int, start: float, end: float) -> list[sqlite3.Row]:
+    def raids_since(self, chat_id: int, since: float) -> list[sqlite3.Row]:
+        """Raids started at or after `since`, oldest first."""
         return self._all(
-            "SELECT * FROM raids WHERE chat_id = ? AND started_at >= ? AND started_at < ? ORDER BY started_at",
-            (chat_id, start, end),
+            "SELECT * FROM raids WHERE chat_id = ? AND started_at >= ? ORDER BY started_at, raid_no",
+            (chat_id, since),
         )
 
     def update_raid(self, raid_id: int, **fields) -> None:
