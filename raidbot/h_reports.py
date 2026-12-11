@@ -127,7 +127,7 @@ HELP_TEXT = """<b>Raid bot commands</b>
 <b>Admins</b>: I answer your commands in a private chat, so press Start on me once.
 
 <b>Admins: tagging and raids</b>
-@all: tag everyone (15 min cooldown, tags delete after 4h)
+@all: tag everyone (tags delete after 4h)
 @raidall: tag everyone, then post and pin the default raid message
 @raidall fun: same, using the template called fun
 Reply @raidall to your own message with an X link: tag everyone, pin your message and track it as a raid

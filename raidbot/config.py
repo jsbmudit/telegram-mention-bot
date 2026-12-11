@@ -19,7 +19,6 @@ class Config:
     lock_check_interval: int  # seconds between reply checks while the chat is locked
     feed_interval: int = 60  # seconds between checks for new posts from followed X accounts
     raid_duration: int = 12 * 3600
-    tag_cooldown: int = 15 * 60
     tag_delete_after: int = 4 * 3600
     welcome_delete_after: int = 24 * 3600
     batch_size: int = 5

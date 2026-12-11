@@ -71,6 +71,12 @@ async def is_admin(context: ContextTypes.DEFAULT_TYPE, chat_id: int,
     return user_id in await admin_ids(context, chat_id)
 
 
+def ongoing_shown(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    """What each live "still ongoing" message currently says, keyed by (chat_id, message_id),
+    so it's only edited when its text changes."""
+    return context.bot_data.setdefault("ongoing_text", {})
+
+
 async def safe_delete(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int) -> bool:
     try:
         await context.bot.delete_message(chat_id, message_id)

@@ -10,7 +10,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from . import core
-from .common import get_db, get_x, is_admin, is_group, safe_delete, tell_admin
+from .common import get_db, get_x, is_admin, is_group, ongoing_shown, safe_delete, tell_admin
 from .utils import minutes_left, parse_duration, progress_bar
 
 log = logging.getLogger(__name__)
@@ -166,3 +166,5 @@ async def finish_lock(context: ContextTypes.DEFAULT_TYPE, lock, reason: str, pos
         return
     if post_summary and raid:
         db.set_lock_summary(lock["id"], sent.message_id)  # removed when the raid's final summary is posted
+        if raid["status"] == "active":
+            ongoing_shown(context)[(chat_id, sent.message_id)] = text  # kept up to date while the raid runs

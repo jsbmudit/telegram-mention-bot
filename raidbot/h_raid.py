@@ -9,12 +9,12 @@ import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters, Update
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from . import core
 from .common import (
-    MEDIUM, delete_later, get_cfg, get_db, get_x, is_admin, is_group, message_links, safe_delete,
+    MEDIUM, delete_later, get_cfg, get_db, get_x, is_admin, is_group, message_links, ongoing_shown, safe_delete,
     sender_key, tell_admin, tell_admin_id,
 )
 from .db import DEFAULT_TEMPLATE
@@ -97,9 +97,8 @@ async def start_tagging(update: Update, context: ContextTypes.DEFAULT_TYPE, raid
     msg = update.effective_message
     if not is_group(update) or not await is_admin(context, msg.chat_id, msg):
         return
-    db, cfg = get_db(context), get_cfg(context)
+    db = get_db(context)
     db.ensure_group(msg.chat_id, update.effective_chat.title)
-    group = db.get_group(msg.chat_id)
     words = X_STATUS_RE.sub(" ", args_text).split()
 
     template = None
@@ -122,11 +121,6 @@ async def start_tagging(update: Update, context: ContextTypes.DEFAULT_TYPE, raid
     if pure_check is not None and not words and not X_STATUS_RE.sub(" ", pure_check).split():
         delete_later(context, msg.chat_id, msg.message_id)
 
-    wait = group["last_tag_at"] + cfg.tag_cooldown - time.time()
-    if wait > 0:
-        await tell_admin(context, msg, f"Tagging is on cooldown. Try again in {format_duration(wait)}.")
-        return
-
     link = None
     if raid:
         link = find_raid_link(context, msg)
@@ -142,7 +136,6 @@ async def start_tagging(update: Update, context: ContextTypes.DEFAULT_TYPE, raid
         if not raid:
             return
 
-    db.set_group(msg.chat_id, "last_tag_at", time.time())
     # Tagging a big group takes a while because of Telegram's limits, so run it
     # in the background and keep answering other messages meanwhile.
     context.application.create_task(
@@ -422,6 +415,7 @@ async def tracking_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             log.warning("Checking raid #%s failed: %s", raid["raid_no"], e)
             db.update_raid(raid["id"], last_checked_at=time.time())
             continue
+        await refresh_ongoing_messages(context, raid["id"], time.time())
         if lock and db.engagement_count(raid["id"]) >= lock["target"]:
             from .h_lock import finish_lock
             await finish_lock(context, lock, "target reached")
@@ -468,12 +462,62 @@ async def post_raid_update(context: ContextTypes.DEFAULT_TYPE, raid, now: float)
     # Save the new update first, then remove the old one, so a raid ending in between
     # always finds (and deletes) the newest update.
     db.update_raid(raid["id"], update_message_id=sent.message_id)
+    shown = ongoing_shown(context)
+    shown[(raid["chat_id"], sent.message_id)] = text
     if raid["update_message_id"]:
         await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+        shown.pop((raid["chat_id"], raid["update_message_id"]), None)
     # The update has the newer count, so earlier "Chat unlocked" messages of this raid go.
     for done in db.lock_summaries_for_raid(raid["id"]):
         await safe_delete(context, raid["chat_id"], done["summary_message_id"])
+        shown.pop((raid["chat_id"], done["summary_message_id"]), None)
         db.set_lock_summary(done["id"], None)
+
+
+async def _edit_ongoing(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, text: str) -> bool:
+    """Edit a "still ongoing" message in place, only if its text changed.
+    False if the message is gone (deleted by someone), so it can be forgotten."""
+    shown = ongoing_shown(context)
+    key = (chat_id, message_id)
+    if shown.get(key) == text:
+        return True
+    try:
+        await context.bot.edit_message_text(text, chat_id=chat_id, message_id=message_id,
+                                            parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    except BadRequest as e:
+        err = str(e).lower()
+        if "not found" in err:
+            shown.pop(key, None)
+            return False
+        if "not modified" not in err:
+            log.info("Couldn't update a raid message in chat %s: %s", chat_id, e)
+            return True
+    except TelegramError as e:
+        log.info("Couldn't update a raid message in chat %s: %s", chat_id, e)
+        return True
+    shown[key] = text
+    return True
+
+
+async def refresh_ongoing_messages(context: ContextTypes.DEFAULT_TYPE, raid_id: int, now: float) -> None:
+    """Keep the comment count and time left current in the raid's "CHAT UNLOCKED / RAID STILL
+    ONGOING" message and its latest "RAID STILL ONGOING" update, until the next update replaces
+    them or the raid ends. Runs every minute; each message is only edited when its text changed."""
+    db = get_db(context)
+    raid = db.get_raid(raid_id)
+    if not raid or raid["status"] != "active" or raid["ends_at"] <= now:
+        return
+    tracking_on = bool(get_x(context))
+    for done in db.lock_summaries_for_raid(raid_id):
+        text = core.unlock_ongoing_html(db, raid, done, done["end_reason"] or "", now, tracking_on)
+        if not await _edit_ongoing(context, raid["chat_id"], done["summary_message_id"], text):
+            db.set_lock_summary(done["id"], None)
+    if raid["update_message_id"]:
+        text = core.raid_update_html(db, raid, now, tracking_on)
+        if not await _edit_ongoing(context, raid["chat_id"], raid["update_message_id"], text):
+            # Forget it only if a newer update didn't replace it in the meantime.
+            if db.get_raid(raid_id)["update_message_id"] == raid["update_message_id"]:
+                db.update_raid(raid_id, update_message_id=None)
 
 
 # ---------------------------------------------------------------- ending
@@ -506,12 +550,15 @@ async def end_raid(context: ContextTypes.DEFAULT_TYPE, raid, reason: str) -> Non
         log.warning("Couldn't post the raid summary in chat %s: %s", raid["chat_id"], e)
     # The raid is over, so the "Chat unlocked" summaries and the latest "raid still
     # ongoing" update come down, even if the final summary couldn't be posted.
+    shown = ongoing_shown(context)
     for done in db.lock_summaries_for_raid(raid["id"]):
         await safe_delete(context, raid["chat_id"], done["summary_message_id"])
+        shown.pop((raid["chat_id"], done["summary_message_id"]), None)
         db.set_lock_summary(done["id"], None)
     raid = db.get_raid(raid["id"])
     if raid["update_message_id"]:
         await safe_delete(context, raid["chat_id"], raid["update_message_id"])
+        shown.pop((raid["chat_id"], raid["update_message_id"]), None)
         db.update_raid(raid["id"], update_message_id=None)
 
 

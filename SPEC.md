@@ -37,7 +37,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 
 - First it tags registered members in batches of 5.
 - Then it tags unregistered members in batches of 5. Every one of those batches says: "UNREGISTERED USERS: register with /register to get tracked for raids."
-- 15 minute cooldown per group, shared with `@raidall`.
+- No cooldown: admins can use `@all` and `@raidall` as often as they like.
 - `/all` works the same. Editing an old message that says @all does not tag again.
 - Tag messages delete themselves after 4 hours. Delete times are saved, so this still happens after a restart.
 
@@ -69,7 +69,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - Bot commands are deleted from the group about 3 seconds after they're sent.
 - `@all` / `@raidall name <link>` sent on their own are deleted too. A real message around them is left alone.
 - Answers that only matter to the admin go to that admin in a private chat, never the group. This covers
-  confirmations, errors, usage hints, cooldown notes, lists (`/feeds`, `/templates`, `/members`), template and
+  confirmations, errors, usage hints, lists (`/feeds`, `/templates`, `/members`), template and
   welcome previews, the `/settemplate` and `/setgreet` setup, the `/endraid` buttons, and problems posting or
   pinning a raid. Each private answer starts with the group's name.
 - If the bot can't message the admin (they never pressed Start on it, or they post as an anonymous admin), the
@@ -121,10 +121,12 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - When a lock ends and the raid is still running, the bot posts a short "CHAT UNLOCKED / RAID STILL ONGOING"
   message: the raid link, how many registered members have commented so far, why it unlocked (target hit,
   lock time over, or an admin unlocked) and how long the raid still runs. No fastest or missed lists.
+  The count and time left in it update live (edited in place, about once a minute, only when something
+  changed) until the next update replaces it or the raid ends.
 - While a raid runs, every 4 hours (`RAID_UPDATE_HOURS`, 0 turns it off) the bot posts "RAID STILL ONGOING"
   with the link, the time left and how many have commented so far. It tags nobody. It's a reply to the raid's
   message when the bot posted that message; on a raid started from someone's own message it's posted on its own,
-  so that person isn't notified every time. Each update replaces the previous one and removes any earlier "Chat unlocked" message of the raid, so only one "still ongoing" message shows. None is posted at the very end. If the bot was offline
+  so that person isn't notified every time. Each update replaces the previous one and removes any earlier "Chat unlocked" message of the raid, so only one "still ongoing" message shows. Its count and time left update live until the next update replaces it. None is posted at the very end. If the bot was offline
   through several update times, it posts just one when it's back.
 - When the raid ends, the final summary is posted: how many commented, the fastest commenters, and how many
   registered members missed it (just the number: nobody is named in public for missing a raid). The "Chat unlocked" messages and the latest update are deleted then, so only the final summary stays.
