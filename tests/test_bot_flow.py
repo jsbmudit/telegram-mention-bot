@@ -1821,3 +1821,24 @@ async def _inactive_members(tmp_path):
     await h.send(ADMIN, "/inactive soon")
     assert any("Usage: /inactive" in t for t in tg.texts())
     await h.app.shutdown()
+
+
+def test_group_upgrade_note_moves_data(tmp_path):
+    asyncio.run(_group_upgrade_note_moves_data(tmp_path))
+
+
+async def _group_upgrade_note_moves_data(tmp_path):
+    h = Harness(tmp_path)
+    db = h.db
+    await h.start()
+    await h.send(ADMIN, "/addusers @alice")
+    await h.send(ALICE, "gm")
+    new_chat = {"id": -100555, "type": "supergroup", "title": "Raid Group"}
+    # Telegram's note in the old group says where it moved to.
+    await h.send(ADMIN, "", migrate_to_chat_id=new_chat["id"])
+    assert db.list_members(CHAT["id"]) == [] and db.get_group(CHAT["id"]) is None
+    assert any(m["user_id"] == 11 for m in db.list_members(new_chat["id"]))
+    # The matching note in the new group finds nothing left to move.
+    await h.send(ADMIN, "", chat=new_chat, migrate_from_chat_id=CHAT["id"])
+    assert any(m["user_id"] == 11 for m in db.list_members(new_chat["id"]))
+    await h.app.shutdown()

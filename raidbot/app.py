@@ -17,7 +17,7 @@ from .h_backup import backup_cmd, backup_job
 from .h_feed import feed_job, feedoff_cmd, feedon_cmd, feeds_cmd
 from .h_lock import finish_lock, lock_cmd, refresh_lock_notice, unlock_cmd
 from .h_members import (
-    addusers_cmd, inactive_cmd, members_cmd, on_chat_member, on_left_member, on_my_chat_member, on_new_members,
+    addusers_cmd, inactive_cmd, members_cmd, on_migrate, on_chat_member, on_left_member, on_my_chat_member, on_new_members,
     removeuser_cmd, track_message, welcome_cmd,
 )
 from .h_raid import (
@@ -160,7 +160,9 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     groups = filters.ChatType.GROUPS & new_msg
     private = filters.ChatType.PRIVATE & new_msg
 
-    # Group -2 runs first: tidy away our commands a few seconds after they're sent.
+    # Group -3 runs before anything else: a group upgraded to a supergroup gets a new ID.
+    app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_migrate), group=-3)
+    # Group -2: tidy away our commands a few seconds after they're sent.
     app.add_handler(MessageHandler(groups & filters.COMMAND, cleanup_command), group=-2)
     # Group -1 sees every group message first, to keep the member list and links current.
     app.add_handler(MessageHandler(groups & ~filters.StatusUpdate.ALL, track_message), group=-1)

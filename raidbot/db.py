@@ -692,6 +692,27 @@ class Database:
     def remove_scheduled(self, row_id: int) -> None:
         self._run("DELETE FROM scheduled_deletes WHERE id = ?", (row_id,))
 
+    # ------------------------------------------------------------ group upgrades
+
+    def migrate_chat(self, old: int, new: int) -> bool:
+        """Telegram upgraded a group to a supergroup, which gives it a new chat ID: move everything
+        kept for the group to the new ID. Safe to run more than once. True if anything moved."""
+        if old == new or not self.get_group(old):
+            return False
+        with self.conn:  # all or nothing
+            c = self.conn
+            # The bot may already have made an empty entry for the new ID; the old one has the settings.
+            c.execute("DELETE FROM groups WHERE chat_id = ?", (new,))
+            c.execute("UPDATE groups SET chat_id = ? WHERE chat_id = ?", (new, old))
+            for table in ("members", "templates", "feeds", "ambassadors"):  # these have one row per thing
+                c.execute(f"UPDATE OR IGNORE {table} SET chat_id = ? WHERE chat_id = ?", (new, old))
+                c.execute(f"DELETE FROM {table} WHERE chat_id = ?", (old,))
+            for table in ("recent_links", "raids", "locks", "raffles", "scheduled_deletes"):
+                c.execute(f"UPDATE {table} SET chat_id = ? WHERE chat_id = ?", (new, old))
+            c.execute("UPDATE OR REPLACE bot_state SET key = ? WHERE key = ?",
+                      (f"rules_message:{new}", f"rules_message:{old}"))
+        return True
+
     # ------------------------------------------------------------ ambassadors and raffles
 
     def find_member_id(self, chat_id: int, username: str) -> int | None:

@@ -265,6 +265,23 @@ async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await tell_admin(context, msg, "\n".join(lines), MEDIUM)
 
 
+async def on_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Telegram upgraded the group to a supergroup and gave it a new ID. Telegram posts a note
+    about it in both the old and the new group; either one moves the group's data across."""
+    msg = update.effective_message
+    if not msg:
+        return
+    if msg.migrate_to_chat_id:
+        old, new = msg.chat_id, msg.migrate_to_chat_id
+    elif msg.migrate_from_chat_id:
+        old, new = msg.migrate_from_chat_id, msg.chat_id
+    else:
+        return
+    if get_db(context).migrate_chat(old, new):
+        log.info("Group %s was upgraded to a supergroup (%s); moved its data across.", old, new)
+    context.bot_data.get("admin_cache", {}).pop(old, None)
+
+
 async def members_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.effective_message
     if not is_group(update) or not await is_admin(context, msg.chat_id, msg):

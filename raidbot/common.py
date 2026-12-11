@@ -81,7 +81,9 @@ async def safe_delete(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_
     try:
         await context.bot.delete_message(chat_id, message_id)
         return True
-    except TelegramError:
+    except TelegramError as e:
+        # Usually harmless (someone already deleted it), but logged so a real problem can be found.
+        log.info("Couldn't delete message %s in chat %s: %s", message_id, chat_id, e)
         return False
 
 

@@ -438,8 +438,8 @@ async def rafflerules_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     previous = db.get_state(key)
     db.set_state(key, str(sent.message_id))
-    if previous:
-        await safe_delete(context, msg.chat_id, int(previous))
+    if previous and not await safe_delete(context, msg.chat_id, int(previous)):
+        log.warning("Couldn't remove the earlier raffle rules (message %s) in chat %s", previous, msg.chat_id)
 
 
 # ---------------------------------------------------------------- ambassadors
