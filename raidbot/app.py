@@ -25,7 +25,9 @@ from .h_raid import (
     refresh_ongoing_messages, tracking_job,
 )
 from .h_register import build_register_handler, me_cmd, register_in_group
-from .h_reports import help_cmd, leaderboard_cmd, raidcsv_cmd, weekly_job
+from .h_reports import (
+    help_cmd, leaderboard_cmd, raidcsv_cmd, resetleaderboard_button, resetleaderboard_cmd, weekly_job,
+)
 from .h_settings import build_settings_handler, deltemplate_cmd, template_cmd, templates_cmd
 from .xapi import XClient
 
@@ -33,7 +35,7 @@ log = logging.getLogger(__name__)
 
 GROUP_COMMANDS = [
     BotCommand("register", "Link your X account and Verona address"),
-    BotCommand("leaderboard", "This week's leaderboard"),
+    BotCommand("leaderboard", "Leaderboard since the last reset"),
     BotCommand("all", "Admins: tag everyone"),
     BotCommand("raidall", "Admins: tag everyone and post the raid"),
     BotCommand("endraid", "Admins: end a raid early"),
@@ -49,6 +51,7 @@ GROUP_COMMANDS = [
     BotCommand("setgreet", "Admins: set the welcome message"),
     BotCommand("greet", "Admins: post the welcome message"),
     BotCommand("raidcsv", "Admins: get a raid report privately"),
+    BotCommand("resetleaderboard", "Admins: start the leaderboard from zero"),
     BotCommand("feedon", "Admins: post an X account's posts here"),
     BotCommand("feedoff", "Admins: stop an X feed"),
     BotCommand("feeds", "Admins: list X feeds"),
@@ -169,6 +172,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
         "raidlock": lock_cmd, "raidunlock": unlock_cmd, "addusers": addusers_cmd, "removeuser": removeuser_cmd,
         "members": members_cmd, "template": template_cmd, "templates": templates_cmd,
         "deltemplate": deltemplate_cmd, "feedon": feedon_cmd, "feedoff": feedoff_cmd, "feeds": feeds_cmd, "greet": welcome_cmd, "raidcsv": raidcsv_cmd,
+        "resetleaderboard": resetleaderboard_cmd,
     }
     for name, fn in commands.items():
         app.add_handler(CommandHandler(name, fn, filters=groups))
@@ -179,6 +183,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CommandHandler("raidhelp", help_cmd))
     app.add_handler(CommandHandler("help", help_cmd, filters=private))  # no clash with other bots in private
     app.add_handler(CallbackQueryHandler(endraid_button, pattern=r"^endraid:\d+$"))
+    app.add_handler(CallbackQueryHandler(resetleaderboard_button, pattern=r"^lbreset:(-?\d+|no)$"))
 
     trigger = filters.Regex(TRIGGER_RE) | filters.CaptionRegex(TRIGGER_RE)
     app.add_handler(MessageHandler(groups & trigger & ~filters.COMMAND, on_trigger_text))

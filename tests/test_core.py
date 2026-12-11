@@ -113,27 +113,68 @@ def test_raid_csv_layout(tmp_path):
 
 
 def test_leaderboard_points_and_streaks(tmp_path):
+    import csv
+    import io
     db = setup_db(tmp_path)
-    for i in (1, 2):
+    for i in (1, 2, 3):
         db.upsert_user_profile(i, f"u{i}", f"U{i}")
         db.upsert_member(CHAT, i, f"u{i}", f"U{i}")
         db.register_user(i, f"u{i}", f"U{i}", f"x{i}", str(i), wallet(i))
-    raids = [db.create_raid(CHAT, str(700 + n), f"https://x.com/p/status/{700 + n}", 1, 3600, n) for n in range(3)]
-    for r in raids:
-        db.finish_raid(r["id"], "test")
-    # u1 joins all three fast; u2 joins raid 1 slowly and raid 3 fast.
-    for r in raids:
-        db.add_engagement(r["id"], 1, f"a{r['id']}", "u", r["started_at"] + 60)
-    db.add_engagement(raids[0]["id"], 2, "b1", "u", raids[0]["started_at"] + 3000)
-    db.add_engagement(raids[2]["id"], 2, "b3", "u", raids[2]["started_at"] + 30)
-    rows = core.leaderboard(db, CHAT, 0, 4e9)
+    db.upsert_member(CHAT, 4, None, "Carol")  # never registered
+    base = 1_700_000_000
+    raids = []
+    for n in range(1, 10):  # raids 1..9, 100 seconds apart; raid 9 is still running
+        r = db.create_raid(CHAT, str(700 + n), f"https://x.com/p/status/{700 + n}", 1, 3600, n)
+        db.conn.execute("UPDATE raids SET started_at = ? WHERE id = ?", (base + n * 100, r["id"]))
+        if n < 9:
+            db.finish_raid(r["id"], "test")
+        raids.append(db.get_raid(r["id"]))
+    db.conn.commit()
+
+    def join(user, n, after):
+        r = raids[n - 1]
+        db.add_engagement(r["id"], user, f"t{user}-{n}", "u", r["started_at"] + after)
+
+    # u1: raids 1-5 in a row (raid 1 within 10 min), misses 6, then 7 and 8. Hasn't joined 9 yet.
+    join(1, 1, 60)
+    for n in (2, 3, 4, 5, 7, 8):
+        join(1, n, 3000)
+    # u2: only raid 6, within 10 minutes (exactly 10 min still counts).
+    join(2, 6, 600)
+
+    rows = core.leaderboard(db, CHAT)
     assert [r["user_id"] for r in rows] == [1, 2]
-    assert rows[0]["points"] == 6 and rows[0]["streak"] == 3
-    assert rows[1]["points"] == 3 and rows[1]["streak"] == 1
-    top = core.top_csv(rows).decode("utf-8-sig")
-    assert wallet(1) in top and top.count("\n") == 3
-    assert top.startswith("rank,telegram_username,x_profile,verona_address,")
-    assert "https://x.com/x1" in top
+    u1, u2 = rows
+    # 7 raids + 1 fast + streak bonus (2 for the run of 5, 1 for the run of 2) = 11.
+    assert (u1["raids"], u1["fast"], u1["streak_bonus"], u1["points"]) == (7, 1, 3, 11)
+    # The running raid they haven't joined yet doesn't break the streak.
+    assert u1["streak"] == 2 and u1["best_streak"] == 5
+    assert (u2["raids"], u2["fast"], u2["streak_bonus"], u2["points"], u2["streak"]) == (1, 1, 0, 2, 0)
+
+    html_text = core.leaderboard_html(rows, 0, 9, "Leaderboard")
+    assert "All raids so far · 9 raids" in html_text
+    assert "1. u1: 11 pts, 7 raids, streak 2" in html_text and "2. u2: 2 pts, 1 raid, streak 0" in html_text
+    assert core.SCORING_LINE in html_text
+
+    # Summary CSV: everyone in the group, people with points first and ranked, then the rest with zeros.
+    text = core.summary_csv(db, CHAT, rows, 0, 9).decode("utf-8-sig")
+    out = list(csv.reader(io.StringIO(text)))
+    assert out[0] == ["leaderboard_since", "the first raid"] and out[1] == ["raids_counted", "9"]
+    assert out[4] == core.SUMMARY_CSV_HEADER
+    people = out[5:]
+    assert [p[1] for p in people] == ["u1", "u2", "u3", "Carol"]
+    assert people[0] == ["1", "u1", "https://x.com/x1", wallet(1), "yes", "11", "7", "1", "3", "2", "5", "43m 00s"]
+    assert people[1][:3] == ["2", "u2", "https://x.com/x2"] and people[1][5] == "2"
+    assert people[2] == ["", "u3", "https://x.com/x3", wallet(3), "yes", "0", "0", "0", "0", "0", "0", ""]
+    assert people[3][:5] == ["", "Carol", "", "", "no"]
+
+    # After a reset, only raids started since then count: u1 has raids 7 and 8 (one run of 2).
+    since = base + 650
+    rows = core.leaderboard(db, CHAT, since)
+    assert [(r["user_id"], r["points"], r["streak_bonus"]) for r in rows] == [(1, 3, 1)]
+    assert len(db.raids_since(CHAT, since)) == 3
+    assert "Since Nov 14 (UTC) · 3 raids" in core.leaderboard_html(rows, since, 3, "Leaderboard")
+    assert core.leaderboard_html([], since, 0, "Leaderboard").endswith("No raid comments yet.")
 
 
 def test_old_single_template_becomes_default(tmp_path):

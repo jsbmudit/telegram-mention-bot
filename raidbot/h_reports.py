@@ -1,10 +1,11 @@
-"""/raidcsv, /leaderboard, /raidhelp and the weekly leaderboard post."""
+"""/raidcsv, /leaderboard, /resetleaderboard, /raidhelp and the weekly leaderboard post."""
 
+import html
 import logging
 import time
 from datetime import timedelta
 
-from telegram import InputFile, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
@@ -13,7 +14,7 @@ from . import core
 from .common import (
     MEDIUM, ANONYMOUS_ADMIN_BOT_ID, admin_ids, bot_link, get_db, is_admin, is_group, reply_temp, safe_delete, tell_admin,
 )
-from .utils import week_start
+from .utils import utc_str, week_start
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +27,15 @@ async def raidcsv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     db = get_db(context)
     arg = (context.args or [""])[0].lower()
 
-    if arg == "all":
+    data = None
+    if arg == "summary":
+        rows, since, raid_count = standings(db, msg.chat_id)
+        if not raid_count:
+            await tell_admin(context, msg, "There are no raids on the leaderboard yet.")
+            return
+        data = core.summary_csv(db, msg.chat_id, rows, since, raid_count)
+        raids, label = [], "leaderboard"
+    elif arg == "all":
         raids = db.list_raids(msg.chat_id)
         label = "all"
     elif arg.isdigit():
@@ -38,9 +47,9 @@ async def raidcsv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         raids = [raid] if raid else []
         label = f"raid{raid['raid_no']}" if raid else ""
     else:
-        await tell_admin(context, msg, "Usage: /raidcsv, /raidcsv 3 or /raidcsv all")
+        await tell_admin(context, msg, "Usage: /raidcsv, /raidcsv 3, /raidcsv all or /raidcsv summary")
         return
-    if not raids:
+    if data is None and not raids:
         await tell_admin(context, msg, "I couldn't find that raid.")
         return
 
@@ -53,7 +62,8 @@ async def raidcsv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     title = (update.effective_chat.title or "group").replace(" ", "_")[:40]
-    data = core.raid_csv(db, msg.chat_id, raids)
+    if data is None:
+        data = core.raid_csv(db, msg.chat_id, raids)
     try:
         await context.bot.send_document(
             user.id, InputFile(data, filename=f"{title}_{label}.csv"),
@@ -70,19 +80,88 @@ async def raidcsv_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await reply_temp(context, msg, "Something went wrong sending the file. Try again.")
 
 
+def standings(db, chat_id: int) -> tuple[list[dict], float, int]:
+    """The leaderboard since the group's last reset: (rows, reset time or 0, raids counted)."""
+    group = db.get_group(chat_id)
+    since = group["lb_reset_at"] if group else 0
+    return core.leaderboard(db, chat_id, since), since, len(db.raids_since(chat_id, since))
+
+
 async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.effective_message
     if not is_group(update):
         await msg.reply_text("Use /leaderboard inside your group.")
         return
-    start = week_start(time.time())
-    rows = core.leaderboard(get_db(context), msg.chat_id, start.timestamp(),
-                            (start + timedelta(days=7)).timestamp())
-    await reply_temp(context, msg, core.leaderboard_html(rows, start.timestamp(), "Leaderboard this week"), MEDIUM)
+    rows, since, raid_count = standings(get_db(context), msg.chat_id)
+    await reply_temp(context, msg, core.leaderboard_html(rows, since, raid_count, "Leaderboard"), MEDIUM)
+
+
+async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Asks the admin to confirm first, since a reset can't be undone from the bot."""
+    msg = update.effective_message
+    if not is_group(update) or not await is_admin(context, msg.chat_id, msg):
+        return
+    db = get_db(context)
+    db.ensure_group(msg.chat_id, update.effective_chat.title)
+    text = ("<b>Reset the leaderboard?</b>\n"
+            "Everyone starts again from 0 points and 0 streak. Only raids started after the reset count.\n"
+            "Nothing is deleted: /raidcsv still has every past raid. I'll send you the final standings "
+            "as a CSV first.")
+    live = db.active_raids(msg.chat_id)
+    if live:
+        nums = ", ".join(f"#{r['raid_no']}" for r in live)
+        text += f"\n\nRaid {nums} is running now and won't count on the new leaderboard."
+    buttons = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Yes, reset", callback_data=f"lbreset:{msg.chat_id}"),
+        InlineKeyboardButton("Cancel", callback_data="lbreset:no"),
+    ]])
+    await tell_admin(context, msg, text, MEDIUM, reply_markup=buttons)
+
+
+async def resetleaderboard_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # The buttons are usually in the admin's private chat, so the group comes from the button itself.
+    query = update.callback_query
+    choice = query.data.split(":", 1)[1]
+    if choice == "no":
+        await query.answer("Cancelled.")
+        try:
+            await query.message.delete()
+        except TelegramError:
+            pass
+        return
+    chat_id = int(choice)
+    if not await is_admin(context, chat_id, user_id=query.from_user.id):
+        await query.answer("Only admins can reset the leaderboard.", show_alert=True)
+        return
+    await query.answer()
+    db = get_db(context)
+    group = db.get_group(chat_id)
+    rows, since, raid_count = standings(db, chat_id)
+    data = core.summary_csv(db, chat_id, rows, since, raid_count)
+    now = time.time()
+    db.set_group(chat_id, "lb_reset_at", now)
+    title = group["title"] if group and group["title"] else "your group"
+    try:
+        await query.message.edit_text(
+            f"<b>{html.escape(title)}</b>\nLeaderboard reset. Raids from now on count toward the new one.",
+            parse_mode=ParseMode.HTML,
+        )
+    except TelegramError:
+        pass
+    if raid_count:
+        name = (title).replace(" ", "_")[:40]
+        try:
+            await context.bot.send_document(
+                query.from_user.id, InputFile(data, filename=f"{name}_leaderboard_until_{utc_str(now)[:10]}.csv"),
+                caption=f"Final leaderboard for {title} before the reset ({raid_count} raids).",
+            )
+        except TelegramError as e:
+            log.info("Couldn't send the final leaderboard to admin %s: %s", query.from_user.id, e)
 
 
 async def weekly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every hour. Posts last week's leaderboard once, on Monday (UTC)."""
+    """Runs every hour. Once a week, on Monday (UTC), posts the leaderboard since the last
+    reset, and sends admins the full summary CSV."""
     db = get_db(context)
     this_week = week_start(time.time())
     last_week = this_week - timedelta(days=7)
@@ -91,27 +170,28 @@ async def weekly_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         if group["last_lb_week"] == key:
             continue
         db.set_group(group["chat_id"], "last_lb_week", key)
-        rows = core.leaderboard(db, group["chat_id"], last_week.timestamp(), this_week.timestamp())
+        chat_id = group["chat_id"]
+        rows, since, raid_count = standings(db, chat_id)
         if not rows:
             continue
-        chat_id = group["chat_id"]
         try:
             await context.bot.send_message(
-                chat_id, core.leaderboard_html(rows, last_week.timestamp(), "Weekly leaderboard"),
+                chat_id, core.leaderboard_html(rows, since, raid_count, "Weekly leaderboard"),
                 parse_mode=ParseMode.HTML,
             )
         except TelegramError as e:
             log.warning("Couldn't post leaderboard in chat %s: %s", chat_id, e)
             continue
-        data = core.top_csv(rows, 5)
+        data = core.summary_csv(db, chat_id, rows, since, raid_count)
         name = (group["title"] or "group").replace(" ", "_")[:40]
+        day = this_week.date().isoformat()
         for admin_id in await admin_ids(context, chat_id):
             if admin_id == context.bot.id:
                 continue
             try:
                 await context.bot.send_document(
-                    admin_id, InputFile(data, filename=f"{name}_top5_{key}.csv"),
-                    caption=f"Top 5 for the week of {key} in {group['title'] or 'your group'}, with Verona addresses.",
+                    admin_id, InputFile(data, filename=f"{name}_leaderboard_{day}.csv"),
+                    caption=f"Leaderboard for {group['title'] or 'your group'} as of {day}, with Verona addresses.",
                 )
             except TelegramError:
                 pass  # this admin hasn't pressed Start on the bot
@@ -122,7 +202,8 @@ HELP_TEXT = """<b>Raid bot commands</b>
 <b>Everyone</b>
 /register: link your X account and Verona address (in a private chat with me)
 /me: see what you registered (private chat)
-/leaderboard: this week's leaderboard
+/leaderboard: the leaderboard since the last reset
+Points: 1 per raid, +1 if you comment within 10 min, +1 for every 2 raids in a row
 
 <b>Admins</b>: I answer your commands in a private chat, so press Start on me once.
 
@@ -158,7 +239,9 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /greet: post the welcome message
 
 <b>Admins: reports</b> (sent to you privately)
-/raidcsv, /raidcsv 3, /raidcsv all
+/raidcsv: the latest raid. /raidcsv 3: raid 3. /raidcsv all: every raid
+/raidcsv summary: everyone's points, raids and streaks since the last reset
+/resetleaderboard: start the leaderboard from zero (asks you to confirm)
 
 <b>Bot owner</b> (in a private chat with me)
 /backup: get a copy of all the bot's data now (it's also sent automatically every day)"""
