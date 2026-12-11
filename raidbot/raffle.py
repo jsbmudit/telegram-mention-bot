@@ -171,7 +171,7 @@ def rules_html() -> str:
         "<b>Who can enter</b>",
         "• Register with /register (your X account and Verona address)",
         f"• Comment on at least {RULES_PERCENT}% of the round's raids",
-        "• Ambassadors don't take part",
+        "• Ambassadors are not eligible for the raffle",
         "",
         "<b>Prizes</b>",
         f"The prize pool is announced at each draw. Prizes are drawn one ticket at a time, "
