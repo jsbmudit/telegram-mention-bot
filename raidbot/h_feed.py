@@ -15,6 +15,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from .common import MEDIUM, SHORT, get_cfg, get_db, get_x, is_admin, is_group, tell_admin
+from .h_raid import start_feed_raid
 from .utils import format_duration, is_due, normalize_x_handle
 from .xapi import Post, XApiError, XRateLimited
 
@@ -30,6 +31,8 @@ FEEDON_USAGE = (
     "Add 'pin' to pin each new post: /feedon VeronaOfficial pin\n"
     "Both work together: /feedon VeronaOfficial all pin"
 )
+RAID_NOTE = ("Each new post (not replies or reposts) is also a raid: tracked for points like any raid, "
+             "with no tags.\n")
 NO_KEY = "The X feed needs the X API key (X_BEARER_TOKEN). Ask whoever runs the bot to add it."
 
 
@@ -72,6 +75,7 @@ async def feedon_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"X feed on: new {what} from <b>{html.escape(user['name'] or user['username'])}</b> "
         f"(@{html.escape(user['username'])}) will be posted here"
         f"{' and pinned with a notification' if pin else ''}. I check every {every}.\n"
+        f"{RAID_NOTE if pin else ''}"
         f"Turn it off with /feedoff {html.escape(user['username'])}",
         SHORT,  # only used if it can't go privately: then it goes quickly like other confirmations
     )
@@ -112,10 +116,22 @@ async def feeds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- posting
 
-def format_post(name: str | None, handle: str, post: Post) -> tuple[str, str]:
+RAID_LINE = "🚨 <b>RAID:</b> comment on it to earn raid points"
+
+
+def is_feed_raid(feed, post: Post) -> bool:
+    """New posts (and quote posts) from a pinned feed are raids. Not replies: those sit in someone
+    else's thread, and every comment in that whole thread would be counted. Not reposts: those are
+    someone else's post."""
+    return bool(feed["pin"]) and post.kind in ("post", "quote")
+
+
+def format_post(name: str | None, handle: str, post: Post, raid: bool = False) -> tuple[str, str]:
     """(full message HTML, short caption HTML) for one X post."""
     label = {"reply": "replied on X", "repost": "reposted on X", "quote": "quoted a post on X"}.get(post.kind, "posted on X")
     header = f"<b>{html.escape(name or handle)}</b> (@{html.escape(handle)}) {label}"
+    if raid:
+        header += "\n" + RAID_LINE
     text = _TRAILING_TCO.sub("", post.text) if post.photo_url else post.text
     link = f"https://x.com/{handle}/status/{post.id}"
 
@@ -128,8 +144,8 @@ def format_post(name: str | None, handle: str, post: Post) -> tuple[str, str]:
 
 
 async def send_post(context: ContextTypes.DEFAULT_TYPE, chat_id: int, name: str | None,
-                    handle: str, post: Post) -> Message:
-    full, caption = format_post(name, handle, post)
+                    handle: str, post: Post, raid: bool = False) -> Message:
+    full, caption = format_post(name, handle, post, raid)
     if post.photo_url:
         try:
             return await context.bot.send_photo(chat_id, post.photo_url, caption=caption, parse_mode=ParseMode.HTML)
@@ -175,8 +191,9 @@ async def feed_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             if f["mode"] != "all":
                 fresh = [p for p in fresh if p.kind in ("post", "quote")]
             for p in fresh[-MAX_POSTS_PER_CHECK:]:
+                raid = is_feed_raid(f, p)
                 try:
-                    sent = await send_post(context, f["chat_id"], f["name"], f["handle"], p)
+                    sent = await send_post(context, f["chat_id"], f["name"], f["handle"], p, raid)
                 except TelegramError as e:
                     log.warning("Couldn't post X feed item in chat %s: %s", f["chat_id"], e)
                     continue
@@ -185,6 +202,9 @@ async def feed_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                         await context.bot.pin_chat_message(f["chat_id"], sent.message_id, disable_notification=False)
                     except TelegramError as e:
                         log.warning("Couldn't pin X feed item in chat %s: %s", f["chat_id"], e)
+                if raid:  # tracked like any raid, without tags
+                    await start_feed_raid(context, f["chat_id"], p.id, f"https://x.com/{f['handle']}/status/{p.id}",
+                                          sent.message_id)
             new_since = f["since_id"]
             if newest and (new_since is None or int(newest) > int(new_since)):
                 new_since = newest
