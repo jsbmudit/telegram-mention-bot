@@ -192,9 +192,10 @@ async def lookup_author(context: ContextTypes.DEFAULT_TYPE, tweet_id: str, url: 
     return conv, name, handle
 
 
-def _admin_id(started_by: int) -> int | None:
-    """started_by is the group's own ID for anonymous admins, who can't be messaged privately."""
-    return started_by if started_by > 0 else None
+def _admin_id(started_by: int | None) -> int | None:
+    """started_by is the group's own ID for anonymous admins, who can't be messaged privately,
+    and empty for raids started by the X feed."""
+    return started_by if started_by and started_by > 0 else None
 
 
 async def _post_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_by: int,
@@ -242,6 +243,14 @@ async def _start_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_
                       bot_message: bool = True) -> None:
     """Record the raid so replies are tracked, and pin its message with a notification."""
     db, cfg = get_db(context), get_cfg(context)
+    existing = db.active_raid_for_tweet(chat_id, tweet_id)
+    if existing:
+        # Usually the X feed already made this post a raid. Tags and the message still went out;
+        # the comments are counted once, under the raid that's already running.
+        await tell_admin_id(context, chat_id, _admin_id(started_by),
+                            f"Raid #{existing['raid_no']} is already tracking this post, so I didn't start "
+                            "a second one. Comments count there.", MEDIUM)
+        return
     raid = db.create_raid(chat_id, tweet_id, url, started_by, cfg.raid_duration, message_id)
     if not bot_message:
         db.update_raid(raid["id"], bot_message=0)
@@ -254,6 +263,20 @@ async def _start_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, started_
         log.warning("Couldn't pin in chat %s: %s", chat_id, e)
         await tell_admin_id(context, chat_id, _admin_id(started_by),
                             "I couldn't pin the raid message. Give me the 'Pin messages' admin right.", MEDIUM)
+
+
+async def start_feed_raid(context: ContextTypes.DEFAULT_TYPE, chat_id: int, tweet_id: str, url: str,
+                          message_id: int):
+    """A new post from a pinned X feed is a raid by itself: tracked like any raid, without tags.
+    The feed has already posted and pinned it. Returns the raid, or None if one already tracks it."""
+    db, cfg = get_db(context), get_cfg(context)
+    if db.active_raid_for_tweet(chat_id, tweet_id):
+        return None
+    raid = db.create_raid(chat_id, tweet_id, url, None, cfg.raid_duration, message_id)
+    if get_x(context):
+        db.update_raid(raid["id"], conversation_id=tweet_id)  # a new post starts its own thread
+    log.info("Raid #%s in chat %s started from the X feed", raid["raid_no"], chat_id)
+    return raid
 
 
 # ---------------------------------------------------------------- tracking

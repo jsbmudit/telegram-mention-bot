@@ -122,6 +122,11 @@ Posts from any X account show up in the group automatically. Needs the X API key
     You can combine it with all: /feedon VeronaOfficial all pin
     Running /feedon again for the same account replaces its settings, so
     /feedon VeronaOfficial on its own turns pinning off again.
+    Each new post (and quote post) from a pinned feed is also a raid by
+    itself: tracked for 12 hours like any raid, counted on the leaderboard
+    and for the raffle, with no tags. Replies and reposts aren't raids.
+    If you @raidall a post the feed already made a raid, the comments count
+    under that raid; no second raid is started.
 
 /feedoff VeronaOfficial
     Stops it.

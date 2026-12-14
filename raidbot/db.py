@@ -526,6 +526,10 @@ class Database:
         )
         return self.get_raid(cur.lastrowid)
 
+    def active_raid_for_tweet(self, chat_id: int, tweet_id: str) -> sqlite3.Row | None:
+        return self._one("SELECT * FROM raids WHERE chat_id = ? AND tweet_id = ? AND status = 'active'",
+                         (chat_id, tweet_id))
+
     def get_raid(self, raid_id: int) -> sqlite3.Row | None:
         return self._one("SELECT * FROM raids WHERE id = ?", (raid_id,))
 

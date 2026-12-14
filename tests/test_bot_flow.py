@@ -636,6 +636,35 @@ async def _x_feed_and_rose_names(tmp_path):
     assert len(pins) == 2
     assert all(str(p.get("disable_notification", False)).lower() in ("false", "0") for p in pins)
 
+    # Each new post from a pinned feed is a raid by itself: the pinned post is the raid message,
+    # it's tracked like any raid, and nobody is tagged.
+    raids = db.active_raids(chat_id)
+    assert [r["tweet_id"] for r in raids] == ["1005", "1006"]
+    assert [r["message_id"] for r in raids] == [int(p["message_id"]) for p in pins]
+    assert all(r["conversation_id"] == r["tweet_id"] and r["started_by"] is None for r in raids)
+    assert raids[0]["url"] == "https://x.com/VeronaOfficial/status/1005"
+    assert "RAID:</b> comment on it to earn raid points" in tg.of("sendMessage")[0]["text"]
+    assert "RAID:" in tg.of("sendPhoto")[0]["caption"]
+    assert not any("@alice" in t for t in tg.texts())  # no tags
+    # Replies and reposts are posted and pinned, but aren't raids.
+    h.x.timeline += [Post("1008", "@fan thanks!", 0.0, None, "reply"), Post("1009", "rt", 0.0, None, "repost")]
+    db.conn.execute("UPDATE feeds SET last_checked_at = 0")
+    db.conn.commit()
+    tg.clear()
+    await feed_job(h.ctx)
+    assert len(tg.of("pinChatMessage")) == 2 and len(db.active_raids(chat_id)) == 2
+    assert not any("RAID:" in t for t in tg.texts())
+    # @raidall on a post the feed already made a raid doesn't start a second raid for it.
+    h.x.timeline.append(Post("1861234567890000010", "Big launch", 0.0, None, "post"))
+    db.conn.execute("UPDATE feeds SET last_checked_at = 0")
+    db.conn.commit()
+    await feed_job(h.ctx)
+    assert len(db.active_raids(chat_id)) == 3
+    tg.clear()
+    await h.send(ADMIN, "@raidall https://x.com/VeronaOfficial/status/1861234567890000010")
+    assert len(db.active_raids(chat_id)) == 3
+    assert any("already tracking this post" in t for t in tg.texts())
+
     # /feeds shows that it pins.
     tg.clear()
     await h.send(ADMIN, "/feeds")
@@ -644,12 +673,13 @@ async def _x_feed_and_rose_names(tmp_path):
     # Running /feedon again without 'pin' turns pinning off.
     await h.send(ADMIN, "/feedon VeronaOfficial")
     assert db.feeds_for_chat(chat_id)[0]["pin"] == 0
-    h.x.timeline.append(Post("1007", "No pin", 0.0, None, "post"))
+    h.x.timeline.append(Post("1861234567890000011", "No pin", 0.0, None, "post"))
     db.conn.execute("UPDATE feeds SET last_checked_at = 0")
     db.conn.commit()
     tg.clear()
     await feed_job(h.ctx)
     assert any("No pin" in t for t in tg.texts()) and tg.of("pinChatMessage") == []
+    assert db.active_raid_for_tweet(chat_id, "1861234567890000011") is None  # not pinned, so not a raid
 
     # Unknown or repeated options get the usage message.
     for bad in ("/feedon VeronaOfficial pinn", "/feedon VeronaOfficial pin pin"):
