@@ -116,7 +116,7 @@ async def feeds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- posting
 
-RAID_LINE = "🚨 <b>RAID:</b> comment on it to earn raid points"
+RAID_LINE = "🚨 <b>RAID:</b> like, repost and comment. Your comment earns raid points"
 
 
 def is_feed_raid(feed, post: Post) -> bool:

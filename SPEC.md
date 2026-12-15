@@ -55,9 +55,9 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
   1. Uses the X link in the same message, or the latest X link the same admin posted.
   2. Tags everyone, the same way as `@all`.
   3. Posts the chosen template with the link and author filled in, with its image if it has one.
-     If the group has no templates yet, it posts a built-in raid message instead: "RAID TIME", then the link.
+     If the group has no templates yet, it posts a built-in raid message instead: "RAID TIME", "Go comment:", then the link.
   4. Pins it with notification. It is never unpinned.
-- Raiding your own message: post your own raid message with the X link, then reply to it with `@raidall`.
+- Raiding your own message: write your own raid message with the X link and `@raidall` in it (for example "Big news, go comment! @raidall <link>"), or post it first and then reply to it with `@raidall`. Your message is pinned as it is and becomes the raid; no template is posted, and it isn't deleted. A single word right after `@raidall` with nothing else ("@raidall fun <link>") is taken as a template name; if there's no such template the admin gets a hint.
   The bot tags everyone, pins your message with a notification and tracks the raid. No template is needed
   and none is posted. Extra words after `@raidall` are fine. Only `@raidall <template name>` as a reply
   posts that template instead, using the link from the message you replied to.
@@ -184,7 +184,7 @@ Status: built. Hosting will be decided next. Every command is explained in COMMA
 - `/feedon VeronaOfficial` (admin): posts that account's new X posts into the group. `all` at the end also includes replies and reposts.
 - `pin` at the end also pins each new post with a notification to everyone, like a raid post. Without `pin`, nothing is pinned. `all` and `pin` can be used together in any order, for example `/feedon VeronaOfficial all pin`.
 - Running `/feedon` again for the same account replaces its settings, so `/feedon VeronaOfficial` on its own turns pinning off.
-- **Feed raids.** With `pin`, every new post (and quote post) from that account is also a raid by itself: the pinned feed post is the raid message, it's tracked for 12 hours like any raid (live updates, final summary, leaderboard points, raffle tickets), and nobody is tagged. The post gets a line "🚨 RAID: comment on it to earn raid points". Replies and reposts are posted and pinned but aren't raids: a reply sits in someone else's thread (every comment in that whole thread would count), and a repost is someone else's post. If a raid already tracks a post (for example `@raidall` on a post the feed already made a raid), no second raid is started; the admin is told the comments count under the existing raid. Each feed raid costs X API reads like any raid.
+- **Feed raids.** With `pin`, every new post (and quote post) from that account is also a raid by itself: the pinned feed post is the raid message, it's tracked for 12 hours like any raid (live updates, final summary, leaderboard points, raffle tickets), and nobody is tagged. The post gets a line "🚨 RAID: like, repost and comment. Your comment earns raid points". Replies and reposts are posted and pinned but aren't raids: a reply sits in someone else's thread (every comment in that whole thread would count), and a repost is someone else's post. If a raid already tracks a post (for example `@raidall` on a post the feed already made a raid), no second raid is started; the admin is told the comments count under the existing raid. Each feed raid costs X API reads like any raid.
 - Feed pins are never unpinned by the bot.
 - `/feedoff VeronaOfficial` stops it, `/feeds` lists what's on. Any number of accounts and groups.
 - Starts from the newest post, checks every minute (`FEED_INTERVAL_MINUTES`), sends images when a post has one, and caps at 10 posts per check so a long outage doesn't flood the chat. A check that finds no new posts costs nothing.

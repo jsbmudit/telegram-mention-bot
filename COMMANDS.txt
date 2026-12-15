@@ -62,7 +62,10 @@ FOR ADMINS: TAGGING AND RAIDS
     @raidall on its own uses the default template. @raidall fun uses the
     template called fun (see /settemplate below).
     If the group has no template yet, the bot posts a simple built-in one:
-    "RAID TIME", then the link.
+    "RAID TIME", "Go comment:", then the link.
+    Your own words with the link and @raidall in one message (example:
+    Big news, go comment! @raidall https://x.com/name/status/123) make your
+    message the raid: it's pinned as it is, and no template is posted.
     The link is taken from, in this order:
       1. the same message (example: @raidall fun https://x.com/name/status/123)
       2. the message you're replying to

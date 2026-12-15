@@ -26,7 +26,7 @@ from .xapi import Reply, XApiError, XRateLimited, oembed_author
 log = logging.getLogger(__name__)
 
 # Used by @raidall when a group hasn't set any template yet.
-BUILTIN_TEMPLATE = "🚨 <b>RAID TIME</b> 🚨\n\nGo like, repost and comment:\n{link}"
+BUILTIN_TEMPLATE = "🚨 <b>RAID TIME</b> 🚨\n\nGo comment:\n{link}"
 
 TRIGGER_RE = re.compile(r"(?<![\w@/])@(raidall|allraid|all)(?!\w)", re.IGNORECASE)
 LINK_LOOKBACK = 24 * 3600
@@ -102,14 +102,23 @@ async def start_tagging(update: Update, context: ContextTypes.DEFAULT_TYPE, raid
     words = X_STATUS_RE.sub(" ", args_text).split()
 
     template = None
-    reply_post = None  # the replied-to message, when it is itself the raid post
+    reply_post = None  # the admin's own message that is itself the raid post
     if raid:
         reply = msg.reply_to_message
         names_template = bool(words) and db.get_template(msg.chat_id, words[0]) is not None
+        # Did the admin write their own words around "@raidall" (not just "@raidall <link>")?
+        # A single word right after it ("@raidall fun <link>") is taken as a template name.
+        before_words = X_STATUS_RE.sub(" ", pure_check).split() if pure_check else []
+        template_try = len(words) == 1 and not before_words and valid_template_name(words[0].lower())
+        own_words = pure_check is not None and bool(words or before_words) and not template_try
         if reply is not None and not names_template and not message_links(msg) and message_links(reply):
             # "@raidall" as a reply to a message with an X link: that message is the raid post.
             # Only "@raidall <template name>" posts a template instead.
             reply_post = reply
+        elif own_words and not names_template and message_links(msg):
+            # Their own message with the link and "@raidall" in it: that message is the raid post,
+            # pinned as it is. No template is posted.
+            reply_post = msg
         else:
             template, words, error = pick_template(db, msg.chat_id, words)
             if error:
