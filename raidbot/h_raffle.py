@@ -20,7 +20,7 @@ from . import core, drand, raffle, wheel
 from .common import (
     MEDIUM, admin_ids, get_cfg, get_db, is_admin, is_group, safe_delete, tell_admin, tell_admin_id,
 )
-from .utils import csv_safe
+from .utils import csv_safe, mention_html, week_start
 
 log = logging.getLogger(__name__)
 
@@ -80,16 +80,12 @@ def _blocked(db, chat_id: int, context) -> str | None:
     """Why a raffle can't be drawn right now, or None."""
     if chat_id in _running(context):
         return "A raffle is being drawn right now."
-    live = db.active_raids(chat_id)
-    if live:
-        nums = ", ".join(f"#{r['raid_no']}" for r in live)
-        return f"Raid {nums} is still running. Wait for it to end (or use /endraid), so everyone's points are final."
     status = raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent)
     if not status.ready:
-        day = min(raffle.ROUND_MIN_DAYS, int(status.days) + 1)
-        return (f"The round isn't complete yet: {status.raids} of {raffle.ROUND_MIN_RAIDS} raids, "
-                f"day {day} of {raffle.ROUND_MIN_DAYS}. A round needs at least "
-                f"{raffle.ROUND_MIN_DAYS} days and {raffle.ROUND_MIN_RAIDS} raids.")
+        if status.raids < raffle.ROUND_MIN_RAIDS:
+            return (f"Not yet: {status.raids} of {raffle.ROUND_MIN_RAIDS} raids have finished this round. "
+                    "Raffles need at least 7 finished raids.")
+        return "There's already been a raffle this week. The next one can be on Monday."
     if not raffle.entries(db, chat_id, status):
         return (f"Nobody qualifies yet: nobody joined at least {status.percent}% of the round's raids "
                 f"({status.min_raids_to_enter} of {status.raids}, or of the raids since they registered).")
@@ -143,8 +139,8 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     lines = [
         f"<b>Raffle: {raffle.money(total)}</b>",
         f"{prizes} prizes of {raffle.money(price)}, max {max_wins} wins ({raffle.money(price * max_wins)}) per person.",
-        f"Round: {status.raids} raids over {int(status.days)} days. To enter: joined at least "
-        f"{status.min_raids_to_enter} of them ({status.percent}%, the rules say {raffle.RULES_PERCENT}%). "
+        f"Round: {status.raids} finished raids. To enter: joined at least "
+        f"{status.min_raids_to_enter} of them ({status.percent}%). Raids still running count next round. "
         "People who registered during the round only need that share of the raids since they registered. "
         "Ambassadors are left out.",
         "",
@@ -420,9 +416,9 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
 def _results_text(winners, draws, total: float, price: float, rnd: int) -> str:
     given = len(draws) * price
     lines = ["🏆 <b>RAFFLE RESULTS</b> 🏆", ""]
-    for e, n in winners:
-        lines.append(f"{html.escape(e.name)}: {n} win{'' if n == 1 else 's'} = {raffle.money(n * price)} "
-                     f"({e.tickets} ticket{'' if e.tickets == 1 else 's'})")
+    for e, n in winners:  # tagged, so winners get a notification
+        lines.append(f"{mention_html(e.user_id, e.username, e.name)}: {n} win{'' if n == 1 else 's'} = "
+                     f"{raffle.money(n * price)} ({e.tickets} ticket{'' if e.tickets == 1 else 's'})")
     lines += ["", f"{len(draws)} prizes, {raffle.money(given)} in total. Congrats to all the winners! 🎉"]
     if given < total:
         lines.append(f"{raffle.money(total - given)} wasn't won: everyone left had reached the max wins.")
@@ -484,7 +480,8 @@ def rebuild(db, row) -> tuple[list[raffle.Entry], list[raffle.Draw], list]:
         user = db.get_user(uid)
         name = item[2] if len(item) > 2 else ((user["username"] or user["first_name"]) if user else None)
         people.append(raffle.Entry(uid, name or "member", tickets, 0,
-                                   user["x_handle"] if user else None, user["wallet"] if user else None))
+                                   user["x_handle"] if user else None, user["wallet"] if user else None,
+                                   0, user["username"] if user else None))
     draws = raffle.draw(people, row["randomness"], round(row["total"] / row["price"]), row["max_wins"])
     return people, draws, raffle.results(people, draws)
 
@@ -511,7 +508,7 @@ async def finish_interrupted_raffles(context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 def _standings(db, chat_id: int, status: raffle.RoundStatus):
-    return core.leaderboard(db, chat_id, status.since), status.since, status.raids
+    return core.leaderboard(db, chat_id, status.since, completed_only=True), status.since, status.raids
 
 
 WINNERS_CSV_HEADER = ["telegram_username", "x_profile", "verona_address", "wins", "amount_usd", "tickets"]
@@ -584,8 +581,12 @@ async def ambassador_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         lines.append(f"Removed from ambassadors: {names}." if remove else
                      f"Ambassadors added: {names}. They still earn points but aren't in raffles.")
     if unknown:
-        lines.append("I haven't seen " + ", ".join("@" + html.escape(n) for n in unknown) +
-                     " in this group yet. They need to send a message here first.")
+        # Not seen in the group yet (often not joined yet): marked by username, applied when they join.
+        for name in unknown:
+            db.premark(msg.chat_id, name, "ambassador", not remove)
+        names = ", ".join("@" + html.escape(n) for n in unknown)
+        lines.append(f"Unmarked: {names}." if remove else
+                     f"{names}: I haven't seen them here yet. They'll be marked as ambassadors when they join.")
     if not targets and not unknown and args and not remove:
         lines.append("Usage: /ambassador @name, /ambassador remove @name, or /ambassador to list them.")
     current = db.ambassadors(msg.chat_id)
@@ -593,25 +594,45 @@ async def ambassador_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     listed = ", ".join(html.escape(labels.get(u, str(u))) for u in sorted(current, key=lambda u: labels.get(u, "").lower()))
     lines.append(f"<b>Ambassadors ({len(current)}):</b> {listed}" if current else
                  "No ambassadors set. Add them with /ambassador @name.")
+    waiting = db.premarks(msg.chat_id, "ambassador")
+    if waiting:
+        lines.append("<b>Marked, not joined yet:</b> " + ", ".join("@" + html.escape(n) for n in waiting))
     await tell_admin(context, msg, "\n".join(lines), MEDIUM)
 
 
 # ---------------------------------------------------------------- round complete
 
 async def round_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every hour. Once a round is complete, tells the group's admins privately, once.
-    Also posts the results of any raffle that was cut short."""
+    """Runs every hour: posts the results of any raffle that was cut short."""
     await finish_interrupted_raffles(context)
+
+
+def reminder_due(now: float) -> bool:
+    """Mondays from 1:30 PM UTC (30 minutes before the 2 PM draw) to the end of the day."""
+    t = time.gmtime(now)
+    return t.tm_wday == 0 and (t.tm_hour, t.tm_min) >= (raffle.DRAW_HOUR_UTC - 1, 30)
+
+
+async def raffle_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs every few minutes. On Mondays from 1:30 PM UTC, if the round is ready (the last raffle
+    was on an earlier Monday and at least 7 raids have finished), reminds the group's admins
+    privately, once. If it isn't ready, nothing is sent and it waits for next Monday."""
+    now = time.time()
+    if not reminder_due(now):
+        return
     db = get_db(context)
+    this_week = week_start(now).timestamp()
     for group in db.all_groups():
         chat_id = group["chat_id"]
-        status = raffle.round_status(db, chat_id, percent=get_cfg(context).raffle_entry_percent)
-        if not status.ready or group["round_notified_for"] == status.since:
+        if group["round_notified_for"] == this_week:
             continue
-        db.set_group(chat_id, "round_notified_for", status.since)
+        status = raffle.round_status(db, chat_id, now, percent=get_cfg(context).raffle_entry_percent)
+        if not status.ready:
+            continue
+        db.set_group(chat_id, "round_notified_for", this_week)
         title = html.escape(group["title"] or "your group")
-        text = (f"<b>{title}</b>\n🎡 The raid round is complete: {status.raids} raids over {int(status.days)} days.\n"
-                "Run /raffle 60 in the group when people are around to watch. "
+        text = (f"<b>{title}</b>\n🎡 The raffle is due at 2 PM UTC: {status.raids} raids finished this round.\n"
+                "Run /raffle &lt;amount&gt; in the group when you're ready (for example /raffle 60). "
                 "I'll show you privately who qualifies before anything is posted.")
         for admin_id in await admin_ids(context, chat_id):
             if admin_id == context.bot.id:

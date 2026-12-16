@@ -1,11 +1,13 @@
 """Raffle rules, kept apart from Telegram so they can be tested.
 
-- A round is the time since the leaderboard was last reset (a raffle resets it).
-  It's complete once it has lasted at least 7 days AND had at least 7 raids.
-- Anyone registered in the group who joined at least 65% of the round's raids
-  (rounded down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors.
-  Someone who registered or joined the group during the round only counts the raids since
-  then (plus any earlier raid they still commented on). Their points are their tickets.
+- A round runs from one raffle (or leaderboard reset) to the next. Only finished raids
+  count: a raid counts in the round it finishes in, so one still running at a draw counts
+  in the next round. Raffles are on Mondays: a round is ready once the last raffle was on
+  an earlier Monday (or the round began before this week) and at least 7 raids finished.
+- Anyone registered in the group who joined at least 70% of the round's raids (rounded
+  down; RAFFLE_ENTRY_PERCENT changes it) is in the draw, except ambassadors. Someone who
+  registered or joined the group during the round only counts the raids since then (plus
+  any earlier raid they still commented on). Their points are their tickets.
 - Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
   wheel, and someone who has won the most a person can win has all their tickets taken off.
 - Winners come from a drand random number R. Tickets are numbered from 0 in the order
@@ -20,13 +22,13 @@ from dataclasses import dataclass
 
 from . import core
 from .db import Database
+from .utils import week_start
 
 ROUND_MIN_RAIDS = 7
 ROUND_MIN_DAYS = 7
-ENTRY_PERCENT = 65  # what's really checked (default); the server setting RAFFLE_ENTRY_PERCENT overrides it
-# What members are told, in the rules and everywhere else they can see. The real check
-# above is kept lower for now on purpose, so more people make it in while the group grows.
-RULES_PERCENT = 75
+ENTRY_PERCENT = 70  # the default; the server setting RAFFLE_ENTRY_PERCENT overrides it
+RULES_PERCENT = 70  # what members are told, in the rules and everywhere else they can see
+DRAW_HOUR_UTC = 14  # raffles are on Mondays at 2 PM UTC; admins are reminded 30 minutes before
 DEFAULT_PRICE = 5
 DEFAULT_MAX_WINS = 3
 MAX_PRIZES = 30  # keeps a draw to a few minutes in the chat
@@ -44,28 +46,30 @@ class RoundStatus:
 
 
 def min_raids_to_enter(raids: int, percent: int = ENTRY_PERCENT) -> int:
-    return max(1, raids * percent // 100)  # rounded down. 65%: 4 of 7, 5 of 8, 7 of 11
+    return max(1, raids * percent // 100)  # rounded down. 70%: 4 of 7, 5 of 8, 7 of 10
 
 
 def round_status(db: Database, chat_id: int, now: float | None = None,
                  percent: int = ENTRY_PERCENT) -> RoundStatus:
+    """Where the raffle round stands. Only finished raids count. It's ready for a raffle once it
+    began before this week's Monday (so there's at most one raffle a week, on Mondays or later)
+    and at least 7 raids have finished in it."""
     now = now or time.time()
     group = db.get_group(chat_id)
     since = group["lb_reset_at"] if group else 0
-    raids = db.raids_since(chat_id, since)
+    raids = db.round_raids(chat_id, since, include_running=False)
     started = since or (raids[0]["started_at"] if raids else now)
     days = max(0.0, now - started) / 86400
-    ready = len(raids) >= ROUND_MIN_RAIDS and days >= ROUND_MIN_DAYS
+    ready = len(raids) >= ROUND_MIN_RAIDS and week_start(started) < week_start(now)
     return RoundStatus(since, started, len(raids), days, ready, min_raids_to_enter(len(raids), percent), percent)
 
 
 def round_line(status: RoundStatus) -> str:
     """One line about the round, for the leaderboard."""
     if status.ready:
-        return f"🎡 Round complete ({status.raids} raids): raffle coming up!"
-    day = min(ROUND_MIN_DAYS, int(status.days) + 1)
-    return (f"🎡 Raffle round: {min(status.raids, ROUND_MIN_RAIDS)} of {ROUND_MIN_RAIDS} raids · "
-            f"day {day} of {ROUND_MIN_DAYS}. Join {RULES_PERCENT}% of the raids to enter.")
+        return f"🎡 {status.raids} raids done this round: the raffle is on Monday at 2 PM UTC!"
+    return (f"🎡 Raffle round: {min(status.raids, ROUND_MIN_RAIDS)} of {ROUND_MIN_RAIDS} raids done. "
+            f"We draw on Mondays at 2 PM UTC once 7 raids are done. Join {RULES_PERCENT}% of the raids to enter.")
 
 
 @dataclass
@@ -77,6 +81,7 @@ class Entry:
     x_handle: str | None
     wallet: str | None
     counted: int = 0  # the round's raids that count for them: all of them, or those since they registered
+    username: str | None = None  # their Telegram username, to tag them in the results
 
 
 def raids_counted(raids: list, registered_at: float | None, joined: set) -> int:
@@ -89,8 +94,8 @@ def raids_counted(raids: list, registered_at: float | None, joined: set) -> int:
 def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
     """Everyone in the draw, most tickets first. Registered members of the group who joined
     enough of the raids that count for them, except ambassadors."""
-    rows = {r["user_id"]: r for r in core.leaderboard(db, chat_id, status.since)}
-    raids = db.raids_since(chat_id, status.since)
+    rows = {r["user_id"]: r for r in core.leaderboard(db, chat_id, status.since, completed_only=True)}
+    raids = db.round_raids(chat_id, status.since, include_running=False)
     joined_by: dict[int, set] = {}
     for r in raids:
         for e in db.engagements(r["id"]):
@@ -108,7 +113,7 @@ def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
         if r["raids"] < min_raids_to_enter(counted, status.percent) or r["points"] < 1:
             continue
         out.append(Entry(uid, m["username"] or m["name"] or "member", r["points"], r["raids"],
-                         m["x_handle"], m["wallet"], counted))
+                         m["x_handle"], m["wallet"], counted, m["username"]))
     out.sort(key=lambda e: (-e.tickets, e.user_id))
     return out
 
@@ -183,8 +188,8 @@ def rules_html() -> str:
         "More tickets, better odds.",
         "",
         "<b>Rounds</b>",
-        f"At least {ROUND_MIN_DAYS} days and {ROUND_MIN_RAIDS} raids. Then a live draw here, and everyone "
-        "restarts at zero.",
+        f"We draw on Mondays at 2 PM UTC, once at least {ROUND_MIN_RAIDS} raids have finished since the last "
+        "draw. Then everyone restarts at zero. A raid still running at the draw counts in the next round.",
         "",
         "<b>Who can enter</b>",
         "• Register with /register (X account and Verona address)",

@@ -194,15 +194,17 @@ STREAK_BONUS_EVERY = 2  # +1 point for every this many raids joined in a row
 SCORING_LINE = "1 pt per raid, +1 within 10 min, +1 for every 2 raids in a row"
 
 
-def leaderboard(db: Database, chat_id: int, since: float = 0) -> list[dict]:
-    """Scores over every raid started since the last reset (`since`), best first.
+def leaderboard(db: Database, chat_id: int, since: float = 0, completed_only: bool = False) -> list[dict]:
+    """Scores over the round that began at the last reset (`since`), best first: every raid that
+    finished since then, plus the raids still running (not with completed_only, as for the raffle).
+    A raid counts in the round it finishes in, so one still running at a raffle counts in the next.
 
     Points: 1 per raid joined, +1 for commenting within 10 minutes, and +1 for
     every 2 raids joined in a row. A missed raid restarts the run, so 5 in a row,
     a miss, then 2 more gives 2 + 1 streak points. A raid that is still running
     only counts once they've joined it: not having joined it yet breaks nothing.
     """
-    raids = db.raids_since(chat_id, since)
+    raids = db.round_raids(chat_id, since, include_running=not completed_only)
     joined: list[tuple] = []  # (raid, {user_id: engagement}), oldest first
     scores: dict[int, dict] = {}
     for raid in raids:

@@ -84,7 +84,7 @@ def standings(db, chat_id: int) -> tuple[list[dict], float, int]:
     """The leaderboard since the group's last reset: (rows, reset time or 0, raids counted)."""
     group = db.get_group(chat_id)
     since = group["lb_reset_at"] if group else 0
-    return core.leaderboard(db, chat_id, since), since, len(db.raids_since(chat_id, since))
+    return core.leaderboard(db, chat_id, since), since, len(db.round_raids(chat_id, since))
 
 
 async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -137,7 +137,7 @@ async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
         live = db.active_raids(msg.chat_id)
         if live:
             nums = ", ".join(f"#{r['raid_no']}" for r in live)
-            text += f"\n\nRaid {nums} is running now and won't count on the new leaderboard."
+            text += f"\n\nRaid {nums} is running now. It counts on the new leaderboard when it finishes."
         data = f"lbreset:{msg.chat_id}"
     buttons = InlineKeyboardMarkup([[
         InlineKeyboardButton("Yes, reset", callback_data=data),
@@ -243,6 +243,7 @@ HELP_TEXT = """<b>Raid bot commands</b>
 /leaderboard: the leaderboard since the last reset
 Points: 1 per raid, +1 if you comment within 10 min, +1 for every 2 raids in a row
 /rafflerules: how the raffle works
+/mystats: your participation, zone, raffle status and Vercenary number (sent privately)
 
 <b>Admins</b>: I answer your commands in a private chat, so press Start on me once.
 
@@ -274,7 +275,7 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /addusers @a @b: add people to the tag list
 /removeuser @a: remove someone from the tag list
 /members: who is and isn't registered (sent privately)
-/inactive 14: who hasn't commented on any raid in 14 days (sent privately), for clearing out inactive members
+/inactive 14: who hasn't commented on any raid in 14 days, plus Vercenaries below 30% last cycle (sent privately, with a Remove button per person)
 /setgreet: set the welcome message (use {name})
 /greet: post the welcome message
 
@@ -287,8 +288,12 @@ Variables: {link} {xname} {xhandle} {xprofile}
 <b>Admins: raffle</b>
 /raffle 60: draw $60 in $5 tickets, max 3 wins each, live on a wheel (shows you who's in first)
 /raffle 50 5 2: $50 in $5 tickets, max 2 wins each
-A round needs 7+ days and 7+ raids. Points = tickets. Rules for members: /rafflerules
-/ambassador @name: leave someone out of raffles. /ambassador remove @name. /ambassador: list
+Raffles are on Mondays at 2 PM UTC once 7 raids have finished since the last one (you get a reminder at 1:30). Points = tickets. Rules for members: /rafflerules
+/ambassador @name: leave someone out of raffles and the oath (works before they join). /ambassador remove @name. /ambassador: list
+
+<b>Admins: onboarding</b>
+/gate on: new members are muted until they register and take the oath. /gate off. /gate: status
+/exempt @name: let someone skip the oath (works before they join). /exempt remove @name. /exempt: list
 
 <b>Bot owner</b> (in a private chat with me)
 /backup: get a copy of all the bot's data now (it's also sent automatically every day)"""

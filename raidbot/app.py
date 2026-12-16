@@ -24,8 +24,10 @@ from .h_raid import (
     TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, post_raid_update, raidall_cmd,
     refresh_ongoing_messages, tracking_job,
 )
+from .h_gate import exempt_cmd, gate_cmd, gate_job, mystats_cmd, oath_button, purge_button, purge_report_job
 from .h_raffle import (
-    ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, rafflerules_cmd, round_job,
+    ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, raffle_reminder_job, rafflerules_cmd,
+    round_job,
 )
 from .h_register import build_register_handler, me_cmd, register_in_group
 from .h_reports import (
@@ -40,6 +42,7 @@ GROUP_COMMANDS = [
     BotCommand("register", "Link your X account and Verona address"),
     BotCommand("leaderboard", "Leaderboard since the last reset"),
     BotCommand("rafflerules", "How the raffle works"),
+    BotCommand("mystats", "Your participation, zone and raffle status (sent privately)"),
     BotCommand("all", "Admins: tag everyone"),
     BotCommand("raidall", "Admins: tag everyone and post the raid"),
     BotCommand("endraid", "Admins: end a raid early"),
@@ -59,6 +62,8 @@ GROUP_COMMANDS = [
     BotCommand("resetleaderboard", "Admins: start the leaderboard from zero"),
     BotCommand("raffle", "Admins: draw the raffle, e.g. /raffle 60"),
     BotCommand("ambassador", "Admins: leave someone out of raffles"),
+    BotCommand("gate", "Admins: new members take the oath first (/gate on, /gate off)"),
+    BotCommand("exempt", "Admins: let someone skip the oath"),
     BotCommand("feedon", "Admins: post an X account's posts here"),
     BotCommand("feedoff", "Admins: stop an X feed"),
     BotCommand("feeds", "Admins: list X feeds"),
@@ -68,6 +73,7 @@ PRIVATE_COMMANDS = [
     BotCommand("register", "Link your X account and Verona address"),
     BotCommand("me", "See what you registered"),
     BotCommand("rafflerules", "How the raffle works"),
+    BotCommand("mystats", "Your participation, zone and raffle status"),
     BotCommand("cancel", "Stop registering"),
     BotCommand("raidhelp", "All commands"),
 ]
@@ -195,6 +201,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
         "members": members_cmd, "inactive": inactive_cmd, "template": template_cmd, "templates": templates_cmd,
         "deltemplate": deltemplate_cmd, "feedon": feedon_cmd, "feedoff": feedoff_cmd, "feeds": feeds_cmd, "greet": welcome_cmd, "raidcsv": raidcsv_cmd,
         "resetleaderboard": resetleaderboard_cmd, "raffle": raffle_cmd, "ambassador": ambassador_cmd,
+        "gate": gate_cmd, "exempt": exempt_cmd,
     }
     for name, fn in commands.items():
         app.add_handler(CommandHandler(name, fn, filters=groups))
@@ -203,10 +210,13 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CommandHandler("backup", backup_cmd, filters=private | groups))
     app.add_handler(CommandHandler("leaderboard", leaderboard_cmd))
     app.add_handler(CommandHandler("rafflerules", rafflerules_cmd))
+    app.add_handler(CommandHandler("mystats", mystats_cmd))
     app.add_handler(CommandHandler("raidhelp", help_cmd))
     app.add_handler(CommandHandler("help", help_cmd, filters=private))  # no clash with other bots in private
     app.add_handler(CallbackQueryHandler(endraid_button, pattern=r"^endraid:\d+$"))
     app.add_handler(CallbackQueryHandler(resetleaderboard_button, pattern=r"^lbreset:(-?\d+(:\d+)?|no)$"))
+    app.add_handler(CallbackQueryHandler(oath_button, pattern=r"^oath:swear$"))
+    app.add_handler(CallbackQueryHandler(purge_button, pattern=r"^purge:-?\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(raffle_button, pattern=r"^raffle:(no|go:-?\d+:[\d.]+:[\d.]+:\d+)$"))
 
     trigger = filters.Regex(TRIGGER_RE) | filters.CaptionRegex(TRIGGER_RE)
@@ -221,6 +231,9 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     jq.run_repeating(feed_job, interval=60, first=45, name="feeds")
     jq.run_repeating(weekly_job, interval=3600, first=60, name="weekly")
     jq.run_repeating(round_job, interval=3600, first=90, name="raffle_round")
+    jq.run_repeating(raffle_reminder_job, interval=300, first=100, name="raffle_reminder")
+    jq.run_repeating(gate_job, interval=300, first=110, name="gate")
+    jq.run_repeating(purge_report_job, interval=3600, first=120, name="purge_report")
     jq.run_once(finish_interrupted_raffles, when=20, name="raffle_results_after_restart")
     jq.run_repeating(backup_job, interval=600, first=120, name="backup")
     return app

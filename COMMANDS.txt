@@ -28,6 +28,12 @@ FOR EVERYONE
     prizes and how the draw is kept fair. In the group the rules stay until someone
     uses /rafflerules again; then the older copy is removed.
 
+/mystats
+    Your Vercenary number, this cycle's participation and zone, whether
+    you're in this round's raffle (and with how many tickets), your
+    leaderboard rank, points and streak, and when the next purge check is.
+    Always sent to you privately.
+
 /leaderboard
     The group's leaderboard, counting every raid since an admin last reset it
     (see /resetleaderboard). Shows the top 10.
@@ -156,12 +162,8 @@ FOR ADMINS: SETUP
     Shows how many members the bot knows, and who isn't registered yet.
 
 /inactive
-/inactive 14
-    Sent to you privately: who hasn't commented on any raid in the last 14
-    days (or the number of days you give), so you know who to remove.
-    Grouped into registered (with when they last raided), not registered,
-    and ambassadors. Admins are left out. People who joined within those
-    days are listed apart as new, since they haven't had the full time yet.
+    The purge list, sent privately, with a Remove button per person.
+    See FOR ADMINS: ONBOARDING AND PURGES below.
 
 /settemplate
 /settemplate fun
@@ -261,18 +263,19 @@ Weekly leaderboard
 FOR ADMINS: RAFFLE
 ------------------
 How rounds work
-    A round starts when the leaderboard is reset (a raffle resets it). It's
-    complete after at least 7 days AND at least 7 raids. The bot tells admins
-    privately when a round is complete. /leaderboard shows how far along it is.
+    A round runs from one raffle to the next. Only finished raids count: a
+    raid still running at a draw counts in the next round. Raffles are on
+    Mondays at 2 PM UTC, once at least 7 raids have finished since the last
+    one. At 1:30 PM UTC on Monday the bot reminds admins privately if the
+    raffle is due; if not, it waits for next Monday. /leaderboard shows how
+    far along the round is.
 
 Who's in the draw
-    Registered members who joined at least 65% of the round's raids, rounded
-    down (4 of 7, 5 of 8, 7 of 11). Someone who registered during the round
-    only needs that share of the raids since they registered. Ambassadors are left out. Every leaderboard
-    point is one ticket. The share can be changed on the server
-    (RAFFLE_ENTRY_PERCENT) when the group grows.
-    Members are told 75% (in /rafflerules, /leaderboard and the results).
-    The real 65% only shows in your private preview.
+    Registered members who joined at least 70% of the round's finished
+    raids, rounded down (4 of 7, 5 of 8, 7 of 10). Someone who registered or
+    joined during the round only needs that share of the raids since then.
+    Ambassadors are left out. Every leaderboard point is one ticket. Winners
+    are tagged in the results, so they get a notification.
 
 /raffle 60
     Draws $60 in $5 tickets. One person can win at most 3 times ($15).
@@ -300,14 +303,53 @@ Who's in the draw
     Other amounts: $50 in $5 tickets, max 2 wins per person.
 
 /ambassador @name
-    Leaves someone out of raffles. They still earn points and show on the
-    leaderboard. Reply /ambassador to someone's message works too.
+    Leaves someone out of raffles and the oath. They still earn points and
+    show on the leaderboard. Works before they join: they're marked when they
+    join, and get the usual welcome instead of the oath. Reply /ambassador to
+    someone's message works too.
 
 /ambassador remove @name
     Puts them back in the raffles.
 
 /ambassador
     Lists the ambassadors.
+
+
+FOR ADMINS: ONBOARDING AND PURGES
+---------------------------------
+/gate on
+    New members are muted until they register and take the Vercenary Oath
+    in a private chat with the bot. The group sees a welcome with a
+    "Take the oath" button. After 24 hours without the oath they're reminded
+    once; after 48 hours they're removed (they can rejoin with the link).
+    When they swear they get a Vercenary number (from #6), can chat, and the
+    group is told. Everyone registered when you turn it on is exempt.
+    Admins, ambassadors and exempt members are never gated.
+    Members already in the group who register later take the oath too.
+
+/gate off
+    Turns the gate off. Anyone still waiting can chat.
+
+/gate
+    Shows whether the gate is on, and how many are waiting or exempt.
+
+/exempt @name
+    Someone who doesn't need the oath. Works before they join.
+    /exempt remove @name undoes it, /exempt on its own lists them.
+
+Purge cycles
+    Every 2 weeks (starting Mondays, UTC) each Vercenary's participation is
+    the share of the cycle's finished raids they commented on. 70%+ is safe
+    and in the raffle, 50 to 70% safe, 30 to 50% a caution, below 30% purge.
+    Someone is only judged once they've been in the group for a whole cycle.
+    When a cycle ends, every admin gets the purge list privately.
+
+/inactive
+/inactive 30
+    The purge list, privately: everyone with no raid comments in the last 14
+    days (or the days you give), plus Vercenaries below 30% in the last cycle.
+    Each person has a Remove button, one at a time. Removing someone lets them
+    rejoin with the link, and retires their Vercenary number.
 
 
 FOR THE BOT OWNER: BACKUPS

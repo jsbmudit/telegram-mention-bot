@@ -125,9 +125,10 @@ def test_leaderboard_points_and_streaks(tmp_path):
     raids = []
     for n in range(1, 10):  # raids 1..9, 100 seconds apart; raid 9 is still running
         r = db.create_raid(CHAT, str(700 + n), f"https://x.com/p/status/{700 + n}", 1, 3600, n)
-        db.conn.execute("UPDATE raids SET started_at = ? WHERE id = ?", (base + n * 100, r["id"]))
         if n < 9:
             db.finish_raid(r["id"], "test")
+        db.conn.execute("UPDATE raids SET started_at = ?, ended_at = ? WHERE id = ?",
+                        (base + n * 100, base + n * 100 + 50 if n < 9 else None, r["id"]))
         raids.append(db.get_raid(r["id"]))
     db.conn.commit()
 
@@ -168,12 +169,14 @@ def test_leaderboard_points_and_streaks(tmp_path):
     assert people[2] == ["", "u3", "https://x.com/x3", wallet(3), "yes", "0", "0", "0", "0", "0", "0", "", "no"]
     assert people[3][:5] == ["", "Carol", "", "", "no"]
 
-    # After a reset, only raids started since then count: u1 has raids 7 and 8 (one run of 2).
+    # After a reset, the raids that finished since then count (raid 6 finished just after it),
+    # plus the running raid 9. u1 has raids 7 and 8 (one run of 2); u2 has raid 6.
     since = base + 650
     rows = core.leaderboard(db, CHAT, since)
-    assert [(r["user_id"], r["points"], r["streak_bonus"]) for r in rows] == [(1, 3, 1)]
-    assert len(db.raids_since(CHAT, since)) == 3
-    assert "Since Nov 14 (UTC) · 3 raids" in core.leaderboard_html(rows, since, 3, "Leaderboard")
+    assert [(r["user_id"], r["points"], r["streak_bonus"]) for r in rows] == [(1, 3, 1), (2, 2, 0)]
+    assert [r["raid_no"] for r in db.round_raids(CHAT, since)] == [6, 7, 8, 9]
+    assert [r["raid_no"] for r in db.round_raids(CHAT, since, include_running=False)] == [6, 7, 8]
+    assert "Since Nov 14 (UTC) · 4 raids" in core.leaderboard_html(rows, since, 4, "Leaderboard")
     assert core.leaderboard_html([], since, 0, "Leaderboard").endswith("No raid comments yet.")
 
 

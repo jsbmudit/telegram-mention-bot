@@ -13,6 +13,7 @@ from telegram.ext import (
 )
 
 from .common import bot_link, delete_later, get_db, get_x, safe_delete
+from .h_gate import INTRO, OATH_PAYLOAD_RE, oath_groups, send_rules_and_oath
 from .utils import normalize_x_handle, validate_xion_address
 from .xapi import XApiError
 from telegram.warnings import PTBUserWarning
@@ -66,6 +67,15 @@ async def start_private(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         return await begin(update, context)
     if payload == "register":
         return await begin(update, context)
+    if OATH_PAYLOAD_RE.match(payload):
+        # From the "Take the oath" button: register first (if needed), then the rules and the oath.
+        context.user_data["onboarding"] = True
+        u = get_db(context).get_user(user.id)
+        if u and u["registered_at"]:
+            await send_rules_and_oath(context, user.id)
+            return ConversationHandler.END
+        await update.effective_message.reply_text(INTRO)
+        return await begin(update, context)
     await update.effective_message.reply_text(
         "Hi! I run raids in your Telegram group.\n\n"
         "Send /register to link your X account and Verona address so your raids get tracked.\n"
@@ -81,7 +91,7 @@ async def begin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("reg", None)
     await update.effective_message.reply_text(
         "Let's get you registered.\n\n"
-        "<b>Step 1 of 2:</b> send your X username or profile link.\n"
+        "<b>First, your X username.</b> Send it on its own, or your profile link.\n"
         "For example: @yourname or https://x.com/yourname\n\n"
         "Send /cancel to stop.",
         parse_mode=ParseMode.HTML,
@@ -121,7 +131,7 @@ async def got_x(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
     context.user_data["reg"] = {"x_handle": handle, "x_user_id": x_user_id}
     await msg.reply_text(
-        f"Got it: @{handle}\n\n<b>Step 2 of 2:</b> send your Verona address. It starts with xion1",
+        f"Got it: @{handle}\n\n<b>Now your Verona address.</b> Send it on its own. It starts with xion1",
         parse_mode=ParseMode.HTML,
     )
     return ASK_WALLET
@@ -195,6 +205,9 @@ async def confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         "Your comments on raids will now be tracked. Send /register again any time to change these.",
         parse_mode=ParseMode.HTML,
     )
+    # New in a gated group (or came from the "Take the oath" button): on to the rules and the oath.
+    if context.user_data.pop("onboarding", None) or await oath_groups(context, user.id):
+        await send_rules_and_oath(context, user.id)
     return ConversationHandler.END
 
 

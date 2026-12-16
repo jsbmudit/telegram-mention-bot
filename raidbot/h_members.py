@@ -12,8 +12,8 @@ from telegram.ext import ContextTypes
 
 from . import core
 from .common import (
-    MEDIUM, admin_ids, bot_link, get_cfg, get_db, is_admin, is_group, message_links, safe_delete, tell_admin,
-    sender_key,
+    MEDIUM, SHORT, admin_ids, bot_link, get_cfg, get_db, is_admin, is_group, message_links, private_target,
+    safe_delete, send_temp, sender_key, tell_admin,
 )
 from .utils import mention_html
 
@@ -34,6 +34,7 @@ def _remember(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user: User) -> N
     db.upsert_user_profile(user.id, user.username, user.first_name)
     db.upsert_member(chat_id, user.id, user.username, user.full_name)
     db.link_username_everywhere(user.id, user.username, user.full_name)
+    db.apply_premarks(chat_id, user.id, user.username)  # marked as ambassador/exempt before we'd seen them
 
 
 async def track_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -68,6 +69,9 @@ async def _on_join(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user: User)
     _remember(context, chat_id, user)
     if _recently_welcomed(context, chat_id, user.id):
         return
+    from .h_gate import handle_join
+    if await handle_join(context, chat_id, user) == "done":
+        return  # the join gate took care of it (or there's nothing to do)
     if get_db(context).get_user(user.id)["registered_at"]:
         return  # already registered from another group
     await send_welcome(context, chat_id, user)
@@ -88,6 +92,8 @@ async def on_left_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user = msg.left_chat_member
     if user and not user.is_bot:
         get_db(context).remove_member(msg.chat_id, user.id)
+        from .h_gate import on_left
+        await on_left(context, msg.chat_id, user.id)
 
 
 async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -106,6 +112,8 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _on_join(context, cmu.chat.id, user)
     elif was_in and not is_in and not user.is_bot:
         get_db(context).remove_member(cmu.chat.id, user.id)
+        from .h_gate import on_left
+        await on_left(context, cmu.chat.id, user.id)
 
 
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -239,38 +247,21 @@ async def inactive_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await tell_admin(context, msg, "Usage: /inactive or /inactive 14 (the number of days to look back).")
         return
     days = int(args[0]) if args else 14
-    now = time.time()
     db = get_db(context)
     skip = set(await admin_ids(context, msg.chat_id)) | {context.bot.id}
-    found = core.inactive_members(db, msg.chat_id, now - days * 86400, skip)
-    if not found["raids"]:
+    if not core.inactive_members(db, msg.chat_id, time.time() - days * 86400, skip)["raids"]:
         await tell_admin(context, msg, f"There were no raids in the last {days} days, so there's nothing to go on.",
                          private_only=True)
         return
-    lines = [f"<b>Inactive in the last {days} days</b>",
-             f"{found['raids']} raid{'' if found['raids'] == 1 else 's'} in that time. Nobody below commented "
-             "on any of them. Admins are left out."]
-    sections = [
-        ("Registered, no raid comments", found["registered"], True),
-        ("Not registered (can't be tracked)", found["unregistered"], False),
-        ("Ambassadors, no raid comments", found["ambassadors"], True),
-    ]
-    total = 0
-    for title, people, with_last in sections:
-        if people:
-            total += len(people)
-            lines += ["", f"<b>{title} ({len(people)})</b>", *_people(people, now, with_last)]
-    if not total:
-        lines += ["", "Everyone was active. 🎉"]
-    if found["new"]:
-        lines += ["", f"<b>New in the last {days} days, not counted yet ({len(found['new'])})</b>",
-                  *_people(found["new"], now)]
-    # Long lists go over several messages (Telegram allows 4096 characters each). Only ever privately:
-    # in the group the names would notify everyone listed.
-    from .h_raffle import split_message
-    for part in split_message(lines):
-        if not await tell_admin(context, msg, part, MEDIUM, private_only=True):
-            break
+    # The list, with a Remove button per person. Only ever privately: in the group the names would
+    # notify everyone listed.
+    from .h_gate import send_purge_report
+    admin = private_target(msg)
+    if admin and await send_purge_report(context, msg.chat_id, days, admin, msg.chat.title):
+        return
+    note = (f'<a href="{bot_link(context)}">Press Start on me</a> and try again.' if admin
+            else "Turn off 'Remain anonymous' and try again.")
+    await send_temp(context, msg.chat_id, "I can only send this list privately. " + note, SHORT)
 
 
 async def on_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
