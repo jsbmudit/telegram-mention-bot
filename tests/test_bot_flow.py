@@ -100,6 +100,11 @@ class FakeTelegram(BaseRequest):
             else:
                 out["text"] = p.get("text", "")
             return out
+        if name == "getChatMember":  # everyone asked about is a plain member, unless listed as gone
+            uid = int(p["user_id"])
+            status = "left" if uid in getattr(self, "not_members", set()) else "member"
+            return {"status": status, "user": {"id": uid, "is_bot": False, "first_name": "Member",
+                                               "username": f"member{uid}"}}
         if name == "getChatAdministrators":
             return [{"status": "creator", "user": ADMIN, "is_anonymous": False}]
         if name == "getChat":

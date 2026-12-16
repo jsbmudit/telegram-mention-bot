@@ -18,7 +18,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import ChatMember, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 from telegram.ext import ContextTypes
@@ -200,7 +200,7 @@ async def oath_groups(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> list[
     out = [r["chat_id"] for r in db.pending_for_user(user_id)]
     for group in db.gated_groups():
         chat_id = group["chat_id"]
-        if chat_id in out or not db.is_member(chat_id, user_id):
+        if chat_id in out or not await _in_group(context, chat_id, user_id):
             continue
         if user_id in db.ambassadors(chat_id) or db.is_exempt(chat_id, user_id):
             continue
@@ -208,6 +208,24 @@ async def oath_groups(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> list[
             continue
         out.append(chat_id)
     return out
+
+
+async def _in_group(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) -> bool:
+    """Is this person in the group? The member list only has people the bot has seen, so for
+    anyone else (say, someone who was in the group before the bot and never posted) ask Telegram."""
+    db = get_db(context)
+    if db.is_member(chat_id, user_id):
+        return True
+    try:
+        m = await context.bot.get_chat_member(chat_id, user_id)
+    except Exception as e:  # not in the group, or Telegram couldn't say
+        log.info("Couldn't check whether %s is in chat %s: %s", user_id, chat_id, e)
+        return False
+    if m.status in (ChatMember.MEMBER, ChatMember.ADMINISTRATOR, ChatMember.OWNER) or (
+            m.status == ChatMember.RESTRICTED and m.is_member):
+        db.upsert_member(chat_id, user_id, m.user.username, m.user.full_name)
+        return True
+    return False
 
 
 async def send_rules_and_oath(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:

@@ -46,7 +46,7 @@ class RoundStatus:
 
 
 def min_raids_to_enter(raids: int, percent: int = ENTRY_PERCENT) -> int:
-    return max(1, raids * percent // 100)  # rounded down. 65%: 4 of 7, 5 of 8, 7 of 11
+    return max(1, raids * percent // 100)  # rounded down. 70%: 4 of 7, 5 of 8, 7 of 10
 
 
 def round_status(db: Database, chat_id: int, now: float | None = None,
