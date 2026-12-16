@@ -643,7 +643,7 @@ async def _x_feed_and_rose_names(tmp_path):
     assert [r["message_id"] for r in raids] == [int(p["message_id"]) for p in pins]
     assert all(r["conversation_id"] == r["tweet_id"] and r["started_by"] is None for r in raids)
     assert raids[0]["url"] == "https://x.com/VeronaOfficial/status/1005"
-    assert "RAID:</b> comment on it to earn raid points" in tg.of("sendMessage")[0]["text"]
+    assert "RAID:</b> like, repost and comment. Your comment earns raid points" in tg.of("sendMessage")[0]["text"]
     assert "RAID:" in tg.of("sendPhoto")[0]["caption"]
     assert not any("@alice" in t for t in tg.texts())  # no tags
     # Replies and reposts are posted and pinned, but aren't raids.
@@ -884,6 +884,7 @@ async def _raidall_as_reply_and_without_templates(tmp_path):
     await h.send(ADMIN, f"@raidall {link2}")
     builtin = [t for t in group_texts() if "RAID TIME" in t]
     assert len(builtin) == 1 and link2 in builtin[0]
+    assert "Go comment:" in builtin[0] and "like" not in builtin[0] and "repost" not in builtin[0]
     assert db.latest_raid(chat_id)["tweet_id"] == "1861234567890999000" and len(tg.of("pinChatMessage")) == 1
 
     # A template name that doesn't exist gets a private hint, and nothing starts.
@@ -894,6 +895,24 @@ async def _raidall_as_reply_and_without_templates(tmp_path):
     hint = [p for p in tg.of("sendMessage") if "no template called fun" in p["text"]]
     assert len(hint) == 1 and int(hint[0]["chat_id"]) == ADMIN["id"]
     assert len(db.list_raids(chat_id)) == raids_before
+
+    # The admin's own message with "@raidall" and the link in it: that message is the raid,
+    # pinned as it is, and kept. No template is posted.
+    db.set_group(chat_id, "last_tag_at", 0)
+    link3 = "https://x.com/NeoSoulAI/status/1861234567890444000"
+    tg.clear()
+    await h.send(ADMIN, f"Big partnership news, go comment! @raidall {link3}")
+    own_id = h.last_id
+    raid = db.latest_raid(chat_id)
+    assert raid["tweet_id"] == "1861234567890444000" and raid["message_id"] == own_id and raid["bot_message"] == 0
+    assert [int(p["message_id"]) for p in tg.of("pinChatMessage")] == [own_id]
+    assert not any("RAID TIME" in t for t in group_texts())
+    assert db.find_scheduled(chat_id, own_id, "temp") is None  # their message stays
+    # Words before "@raidall" count as their own message too.
+    db.set_group(chat_id, "last_tag_at", 0)
+    tg.clear()
+    await h.send(ADMIN, f"@raidall {link3.replace('444000', '444001')} new collab, let's go")
+    assert db.latest_raid(chat_id)["message_id"] == h.last_id and not any("RAID TIME" in t for t in group_texts())
 
     # With templates set, a plain reply (even with extra words) still uses the admin's message...
     db.save_template(chat_id, "default", "DEFAULT {link}", None)
