@@ -84,7 +84,7 @@ def standings(db, chat_id: int) -> tuple[list[dict], float, int]:
     """The leaderboard since the group's last reset: (rows, reset time or 0, raids counted)."""
     group = db.get_group(chat_id)
     since = group["lb_reset_at"] if group else 0
-    return core.leaderboard(db, chat_id, since), since, len(db.raids_since(chat_id, since))
+    return core.leaderboard(db, chat_id, since), since, len(db.round_raids(chat_id, since))
 
 
 async def leaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -137,7 +137,7 @@ async def resetleaderboard_cmd(update: Update, context: ContextTypes.DEFAULT_TYP
         live = db.active_raids(msg.chat_id)
         if live:
             nums = ", ".join(f"#{r['raid_no']}" for r in live)
-            text += f"\n\nRaid {nums} is running now and won't count on the new leaderboard."
+            text += f"\n\nRaid {nums} is running now. It counts on the new leaderboard when it finishes."
         data = f"lbreset:{msg.chat_id}"
     buttons = InlineKeyboardMarkup([[
         InlineKeyboardButton("Yes, reset", callback_data=data),

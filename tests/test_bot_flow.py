@@ -1656,7 +1656,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     # Not ready: no raids yet. The admin is told privately why.
     tg.clear()
     await h.send(ADMIN, "/raffle 60")
-    assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
+    assert any("Not yet: 0 of 7 raids have finished" in t for t in tg.texts())
 
     # 7 raids over 8 days. Alice joins all of them, Bob 5 (the minimum is 5 of 7).
     raids = []
@@ -1675,33 +1675,37 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
         if n < 6:
             await h.send(ADMIN, "/endraid")
 
-    # A raid is still running: no raffle until it ends.
+    # Only finished raids count: with raid #7 still running there are only 6.
     tg.clear()
     await h.send(ADMIN, "/raffle 60")
-    assert any("Raid #7 is still running" in t for t in tg.texts())
+    assert any("Not yet: 6 of 7 raids have finished" in t for t in tg.texts())
     await h.send(ADMIN, "/endraid")
 
-    # The hourly check tells admins once that the round is complete.
+    # Mondays from 1:30 PM UTC, admins are reminded once that the raffle is due.
+    monkeypatch.setattr(hr, "reminder_due", lambda now: False)
     tg.clear()
-    await hr.round_job(h.ctx)
-    note = [p for p in tg.of("sendMessage") if "round is complete" in p["text"]]
-    assert len(note) == 1 and int(note[0]["chat_id"]) == ADMIN["id"] and "/raffle 60" in note[0]["text"]
+    await hr.raffle_reminder_job(h.ctx)
+    assert tg.of("sendMessage") == []  # not Monday 1:30 PM yet
+    monkeypatch.setattr(hr, "reminder_due", lambda now: True)
+    await hr.raffle_reminder_job(h.ctx)
+    note = [p for p in tg.of("sendMessage") if "raffle is due at 2 PM UTC" in p["text"]]
+    assert len(note) == 1 and int(note[0]["chat_id"]) == ADMIN["id"] and "7 raids finished" in note[0]["text"]
     tg.clear()
-    await hr.round_job(h.ctx)
-    assert tg.of("sendMessage") == []
+    await hr.raffle_reminder_job(h.ctx)
+    assert tg.of("sendMessage") == []  # once a week
 
-    # The leaderboard says the round is complete.
+    # The leaderboard says the raffle is coming.
     tg.clear()
     await h.send(ALICE, "/leaderboard")
-    assert "Round complete (7 raids)" in tg.texts()[-1]
+    assert "7 raids done this round: the raffle is on Monday at 2 PM UTC" in tg.texts()[-1]
 
-    # /rafflerules: for everyone, says 75% (the real check is 65%). It stays in the chat until
-    # someone asks again; then the older copy is removed, so there's only ever one.
+    # /rafflerules: for everyone, says 70%. It stays in the chat until someone asks again;
+    # then the older copy is removed, so there's only ever one.
     tg.clear()
     await h.send(ALICE, "/rafflerules")
     rules = tg.of("sendMessage")[-1]
     assert int(rules["chat_id"]) == chat_id and "RAFFLE RULES" in rules["text"]
-    assert "Comment on at least 75% of the round's raids" in rules["text"] and "65" not in rules["text"]
+    assert "Comment on at least 70% of the round's raids" in rules["text"] and "Mondays at 2 PM UTC" in rules["text"]
     assert "that ticket comes off" in rules["text"]
     assert "Ambassadors are not eligible for the raffle" in rules["text"]
     first_rules = int(db.get_state(f"rules_message:{chat_id}"))
@@ -1734,7 +1738,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     ask = next(p for p in tg.of("sendMessage") if "<b>Raffle: $60</b>" in p["text"])
     assert int(ask["chat_id"]) == ADMIN["id"]
     assert "12 prizes of $5, max 3 wins ($15) per person" in ask["text"]
-    assert "joined at least 4 of them (65%, the rules say 75%)" in ask["text"]  # the admin sees the real numbers
+    assert "joined at least 4 of them (70%)" in ask["text"]
     # Alice: 7 raids + 7 fast + 3 streak = 17 tickets. Bob: 5 raids + 2 streak = 7.
     assert "1. alice: 17 tickets (7 of 7 raids)" in ask["text"] and "2. bobby: 7 tickets (5 of 7 raids)" in ask["text"]
     assert "Only 6 prizes can be won" in ask["text"] and "$30 would be left over" in ask["text"]
@@ -1787,7 +1791,8 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     assert int(card["chat_id"]) == chat_id
     results = card["caption"]
     assert "RAFFLE RESULTS" in results
-    assert "alice: 3 wins = $15 (17 tickets)" in results and "bobby: 3 wins = $15 (7 tickets)" in results
+    # Winners are tagged, so they get a notification.
+    assert "@alice: 3 wins = $15 (17 tickets)" in results and "@bobby: 3 wins = $15 (7 tickets)" in results
     assert "$30 wasn't won" in results and "drand round #4242" in results
 
     # Saved for checking later, and a new round has started.
@@ -1809,7 +1814,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     # The next /raffle has to wait for a new round.
     tg.clear()
     await h.send(ADMIN, "/raffle 60")
-    assert any("isn't complete yet: 0 of 7 raids" in t for t in tg.texts())
+    assert any("Not yet: 0 of 7 raids have finished" in t for t in tg.texts())
 
     # Raids from before the raffle can't be brought back with /resetleaderboard N.
     tg.clear()
@@ -1824,7 +1829,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     tg.files.clear()
     await hr.finish_interrupted_raffles(h.ctx)
     card = tg.of("sendPhoto")[-1]
-    assert "cut short" in card["caption"] and "alice: 3 wins = $15 (17 tickets)" in card["caption"]
+    assert "cut short" in card["caption"] and "@alice: 3 wins = $15 (17 tickets)" in card["caption"]
     assert len(tg.of("sendDocument")) == 1 and int(tg.of("sendDocument")[0]["chat_id"]) == ADMIN["id"]
     tg.clear()
     await hr.finish_interrupted_raffles(h.ctx)

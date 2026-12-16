@@ -33,8 +33,9 @@ def setup(tmp_path, raids=7, days_ago=8, name="r"):
     for n in range(raids):
         r = db.create_raid(CHAT, str(9000 + n), f"https://x.com/p/status/{9000 + n}", 1, 3600, n + 1)
         started = now - days_ago * DAY + n * (days_ago * DAY / max(1, raids))
-        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ? WHERE id = ?", (started, started + 3600, r["id"]))
         db.finish_raid(r["id"], "test")
+        db.conn.execute("UPDATE raids SET started_at = ?, ends_at = ?, ended_at = ? WHERE id = ?",
+                        (started, started + 3600, started + 3600, r["id"]))
         out.append(db.get_raid(r["id"]))
     db.conn.commit()
     return db, out
@@ -45,30 +46,67 @@ def join(db, raid, user, after=3000):
 
 
 def test_round_rules_and_minimum(tmp_path):
-    # 65% rounded down by default; the server can set another share.
-    assert [raffle.min_raids_to_enter(n) for n in (7, 8, 10, 11, 12, 1)] == [4, 5, 6, 7, 7, 1]
+    from datetime import datetime, timezone
+
+    def ts(*args):
+        return datetime(*args, tzinfo=timezone.utc).timestamp()
+
+    # 70% rounded down by default; the server can set another share.
+    assert [raffle.min_raids_to_enter(n) for n in (7, 8, 10, 11, 12, 1)] == [4, 5, 7, 7, 8, 1]
     assert [raffle.min_raids_to_enter(n, 75) for n in (7, 8, 10, 12)] == [5, 6, 7, 9]
 
-    db, raids = setup(tmp_path, raids=6, days_ago=8)
-    s = raffle.round_status(db, CHAT)
-    assert s.raids == 6 and not s.ready  # 8 days but only 6 raids
-    assert "6 of 7 raids" in raffle.round_line(s) and "day 7 of 7" in raffle.round_line(s)
-    assert "Join 75% of the raids" in raffle.round_line(s) and s.percent == 65  # members see the rules' 75%
+    now = ts(2026, 12, 16, 12)  # a Wednesday
+    db = Database(str(tmp_path / "rounds.db"))
+    db.ensure_group(CHAT, "Test")
 
-    db2, _ = setup(tmp_path, raids=9, days_ago=3, name="b")
-    s2 = raffle.round_status(db2, CHAT)
-    assert s2.raids == 9 and not s2.ready  # 9 raids but only 3 days
+    def finished_raids(start, count, every=DAY / 2):
+        for i in range(count):
+            r = db.create_raid(CHAT, str(7000 + len(db.list_raids(CHAT))), "https://x.com/p/status/1", 1, 3600, 1)
+            db.finish_raid(r["id"], "test")
+            st = start + i * every
+            db.conn.execute("UPDATE raids SET started_at = ?, ended_at = ? WHERE id = ?", (st, st + 3600, r["id"]))
+        db.conn.commit()
 
-    db3, _ = setup(tmp_path, raids=7, days_ago=8, name="c")
-    s3 = raffle.round_status(db3, CHAT)
-    assert s3.ready and s3.min_raids_to_enter == 4 and "Round complete" in raffle.round_line(s3)
-    assert raffle.round_status(db3, CHAT, percent=75).min_raids_to_enter == 5
+    # Last raffle on the previous Monday, 6 raids finished since: not enough raids.
+    db.set_group(CHAT, "lb_reset_at", ts(2026, 12, 7, 14, 20))
+    finished_raids(ts(2026, 12, 8), 6)
+    s = raffle.round_status(db, CHAT, now)
+    assert s.raids == 6 and not s.ready
+    assert "6 of 7 raids done" in raffle.round_line(s) and "Join 70% of the raids" in raffle.round_line(s)
 
-    # After a reset (or a raffle), the round starts again from then.
-    import time
-    db3.set_group(CHAT, "lb_reset_at", time.time() - 60)
-    s4 = raffle.round_status(db3, CHAT)
-    assert s4.raids == 0 and not s4.ready and "day 1 of 7" in raffle.round_line(s4)
+    # The 7th finishes: ready. A raffle that started at 2:20 PM still leaves next Monday 2 PM open.
+    finished_raids(ts(2026, 12, 11), 1)
+    s = raffle.round_status(db, CHAT, now)
+    assert s.ready and s.min_raids_to_enter == 4 and "raffle is on Monday" in raffle.round_line(s)
+    assert raffle.round_status(db, CHAT, now, percent=75).min_raids_to_enter == 5
+    assert raffle.round_status(db, CHAT, ts(2026, 12, 14, 13, 30)).ready  # the Monday reminder time
+
+    # Raids still running don't count yet; a raid that began before the last raffle but finished
+    # after it counts in this round.
+    db.create_raid(CHAT, "7999", "https://x.com/p/status/2", 1, 3600, 1)
+    assert raffle.round_status(db, CHAT, now).raids == 7
+    finished_raids(ts(2026, 12, 7, 10), 1)  # started before the raffle at 14:20...
+    db.conn.execute("UPDATE raids SET ended_at = ? WHERE tweet_id = '7008'", (ts(2026, 12, 7, 22),))
+    db.conn.commit()
+    assert raffle.round_status(db, CHAT, now).raids == 8  # ...and finished after it
+
+    # A raffle this week (Monday): the next one can only be next Monday, however many raids finish.
+    db.set_group(CHAT, "lb_reset_at", ts(2026, 12, 14, 14, 20))
+    finished_raids(ts(2026, 12, 15), 9, every=3600 * 3)
+    s = raffle.round_status(db, CHAT, now)
+    assert s.raids == 9 and not s.ready
+    assert raffle.round_status(db, CHAT, ts(2026, 12, 21, 13, 30)).ready
+
+
+def test_monday_reminder_window():
+    from datetime import datetime, timezone
+    from raidbot.h_raffle import reminder_due
+
+    def ts(*args):
+        return datetime(*args, tzinfo=timezone.utc).timestamp()
+    assert not reminder_due(ts(2026, 12, 14, 13, 29))
+    assert reminder_due(ts(2026, 12, 14, 13, 30)) and reminder_due(ts(2026, 12, 14, 18))
+    assert not reminder_due(ts(2026, 12, 15, 13, 30))  # Tuesday
 
 
 def test_entries_exclude_ambassadors_unregistered_and_low_attendance(tmp_path):

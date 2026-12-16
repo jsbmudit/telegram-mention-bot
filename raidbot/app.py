@@ -25,7 +25,8 @@ from .h_raid import (
     refresh_ongoing_messages, tracking_job,
 )
 from .h_raffle import (
-    ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, rafflerules_cmd, round_job,
+    ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, raffle_reminder_job, rafflerules_cmd,
+    round_job,
 )
 from .h_register import build_register_handler, me_cmd, register_in_group
 from .h_reports import (
@@ -221,6 +222,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     jq.run_repeating(feed_job, interval=60, first=45, name="feeds")
     jq.run_repeating(weekly_job, interval=3600, first=60, name="weekly")
     jq.run_repeating(round_job, interval=3600, first=90, name="raffle_round")
+    jq.run_repeating(raffle_reminder_job, interval=300, first=100, name="raffle_reminder")
     jq.run_once(finish_interrupted_raffles, when=20, name="raffle_results_after_restart")
     jq.run_repeating(backup_job, interval=600, first=120, name="backup")
     return app

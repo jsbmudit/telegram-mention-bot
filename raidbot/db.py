@@ -549,6 +549,15 @@ class Database:
             "SELECT * FROM raids WHERE status = 'active' AND chat_id = ? ORDER BY started_at", (chat_id,)
         )
 
+    def round_raids(self, chat_id: int, since: float, include_running: bool = True) -> list[sqlite3.Row]:
+        """The raids of the round that began at `since`, oldest first: those that finished since then
+        (a raid counts in the round it finishes in), plus, if asked, every raid still running."""
+        return self._all(
+            "SELECT * FROM raids WHERE chat_id = ? AND ((status = 'ended' AND ended_at >= ?) OR (? AND status = 'active')) "
+            "ORDER BY started_at, raid_no",
+            (chat_id, since, 1 if include_running else 0),
+        )
+
     def raids_since(self, chat_id: int, since: float) -> list[sqlite3.Row]:
         """Raids started at or after `since`, oldest first."""
         return self._all(
