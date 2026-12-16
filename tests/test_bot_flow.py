@@ -1722,7 +1722,8 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     tg.clear()
     await h.send(ADMIN, "/ambassador @bobby @nobody_here")
     reply = tg.texts()[-1]
-    assert "Ambassadors added: bobby" in reply and "haven't seen @nobody_here" in reply
+    assert "Ambassadors added: bobby" in reply and "@nobody_here: I haven't seen them here yet" in reply
+    assert db.premarks(chat_id, "ambassador") == ["nobody_here"]  # marked when they join
     assert db.ambassadors(chat_id) == {12}
     await h.send(ADMIN, "/ambassador remove @bobby")
     assert db.ambassadors(chat_id) == set()
@@ -1902,7 +1903,7 @@ async def _inactive_members(tmp_path):
     tg.clear()
     await h.send(ADMIN, "/inactive 14")
     group_texts = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
-    assert any("only send this answer privately" in t for t in group_texts)
+    assert any("only send this list privately" in t for t in group_texts)
     assert not any("@bobby" in t or "@carol_x" in t for t in group_texts)
     tg.blocked.discard(ADMIN["id"])
 

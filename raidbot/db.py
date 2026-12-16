@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS groups (
     last_tag_at   REAL NOT NULL DEFAULT 0,
     last_lb_week  TEXT,
     lb_reset_at   REAL NOT NULL DEFAULT 0,
-    round_notified_for REAL
+    round_notified_for REAL,
+    gate_on       INTEGER NOT NULL DEFAULT 0,
+    purge_report_for REAL
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -139,6 +141,45 @@ CREATE TABLE IF NOT EXISTS raid_replies (
     PRIMARY KEY (raid_id, tweet_id)
 );
 
+-- Vercenaries: everyone who took the oath, with their number. Numbers are for the whole bot,
+-- not per group. A purge retires a number (purged_at); after #100 retired numbers are reused.
+CREATE TABLE IF NOT EXISTS vercenaries (
+    user_id   INTEGER PRIMARY KEY,
+    number    INTEGER NOT NULL,
+    sworn_at  REAL NOT NULL,
+    purged_at REAL
+);
+
+-- Members a group's join gate leaves alone without the oath: everyone registered when the gate
+-- was switched on, plus anyone marked with /exempt.
+CREATE TABLE IF NOT EXISTS gate_exempt (
+    chat_id  INTEGER NOT NULL,
+    user_id  INTEGER NOT NULL,
+    added_at REAL NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+-- New members muted until they take the oath.
+CREATE TABLE IF NOT EXISTS gate_pending (
+    chat_id             INTEGER NOT NULL,
+    user_id             INTEGER NOT NULL,
+    joined_at           REAL NOT NULL,
+    welcome_message_id  INTEGER,
+    reminder_message_id INTEGER,
+    reminded_at         REAL,
+    PRIMARY KEY (chat_id, user_id)
+);
+
+-- Usernames marked before the bot has seen them (/ambassador @name, /exempt @name). Applied
+-- when they join or speak. Usernames are kept in lower case.
+CREATE TABLE IF NOT EXISTS premarks (
+    chat_id  INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    kind     TEXT NOT NULL,
+    added_at REAL NOT NULL,
+    PRIMARY KEY (chat_id, username, kind)
+);
+
 -- Members who don't take part in raffles (/ambassador). They still earn points.
 CREATE TABLE IF NOT EXISTS ambassadors (
     chat_id  INTEGER NOT NULL,
@@ -176,7 +217,7 @@ CREATE TABLE IF NOT EXISTS bot_state (
 DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at",
-                 "round_notified_for"}
+                 "round_notified_for", "gate_on", "purge_report_for"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
                 "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
@@ -219,8 +260,14 @@ class Database:
             # When an admin last reset the leaderboard: only raids started after it count (0 = never).
             self.conn.execute("ALTER TABLE groups ADD COLUMN lb_reset_at REAL NOT NULL DEFAULT 0")
         if "round_notified_for" not in group_cols:
-            # The round (its lb_reset_at) admins were last told is ready for a raffle.
+            # The week (its Monday) admins were last reminded about a raffle.
             self.conn.execute("ALTER TABLE groups ADD COLUMN round_notified_for REAL")
+        if "gate_on" not in group_cols:
+            # 1 if new members are muted until they take the oath (/gate on).
+            self.conn.execute("ALTER TABLE groups ADD COLUMN gate_on INTEGER NOT NULL DEFAULT 0")
+        if "purge_report_for" not in group_cols:
+            # The end of the last 2-week cycle whose purge list was sent to admins.
+            self.conn.execute("ALTER TABLE groups ADD COLUMN purge_report_for REAL")
         raffle_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raffles)")}
         if raffle_cols and "results_sent_at" not in raffle_cols:
             # When the raffle's results were posted; empty if the bot stopped before posting them.
@@ -477,6 +524,9 @@ class Database:
         )
         return cur.rowcount
 
+    def is_member(self, chat_id: int, user_id: int) -> bool:
+        return self._one("SELECT 1 FROM members WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)) is not None
+
     def list_members(self, chat_id: int) -> list[sqlite3.Row]:
         """Everyone in the group, with their registration details if they have any."""
         return self._all(
@@ -557,6 +607,21 @@ class Database:
             "ORDER BY started_at, raid_no",
             (chat_id, since, 1 if include_running else 0),
         )
+
+    def finished_raids_between(self, chat_id: int, start: float, end: float) -> list[sqlite3.Row]:
+        """Raids that finished in [start, end), oldest first."""
+        return self._all(
+            "SELECT * FROM raids WHERE chat_id = ? AND status = 'ended' AND ended_at >= ? AND ended_at < ? "
+            "ORDER BY started_at, raid_no",
+            (chat_id, start, end),
+        )
+
+    def joined_raid_ids(self, user_id: int, raid_ids: list[int]) -> set[int]:
+        if not raid_ids:
+            return set()
+        marks = ",".join("?" for _ in raid_ids)
+        return {r["raid_id"] for r in self._all(
+            f"SELECT raid_id FROM engagements WHERE user_id = ? AND raid_id IN ({marks})", (user_id, *raid_ids))}
 
     def raids_since(self, chat_id: int, since: float) -> list[sqlite3.Row]:
         """Raids started at or after `since`, oldest first."""
@@ -722,7 +787,8 @@ class Database:
             # The bot may already have made an empty entry for the new ID; the old one has the settings.
             c.execute("DELETE FROM groups WHERE chat_id = ?", (new,))
             c.execute("UPDATE groups SET chat_id = ? WHERE chat_id = ?", (new, old))
-            for table in ("members", "templates", "feeds", "ambassadors"):  # these have one row per thing
+            for table in ("members", "templates", "feeds", "ambassadors", "gate_exempt", "gate_pending",
+                          "premarks"):  # these have one row per thing
                 c.execute(f"UPDATE OR IGNORE {table} SET chat_id = ? WHERE chat_id = ?", (new, old))
                 c.execute(f"DELETE FROM {table} WHERE chat_id = ?", (old,))
             for table in ("recent_links", "raids", "locks", "raffles", "scheduled_deletes"):
@@ -730,6 +796,103 @@ class Database:
             c.execute("UPDATE OR REPLACE bot_state SET key = ? WHERE key = ?",
                       (f"rules_message:{new}", f"rules_message:{old}"))
         return True
+
+    # ------------------------------------------------------------ vercenaries and the join gate
+
+    def vercenary(self, user_id: int) -> sqlite3.Row | None:
+        """Their Vercenary record if they took the oath and weren't purged since."""
+        return self._one("SELECT * FROM vercenaries WHERE user_id = ? AND purged_at IS NULL", (user_id,))
+
+    def swear(self, user_id: int, first_number: int = 6, reuse_after: int = 100) -> int:
+        """Record the oath and give a number: the next one up (from #6), or once past #100 the
+        lowest retired number. Someone already sworn keeps theirs; someone purged gets a new one."""
+        row = self.vercenary(user_id)
+        if row:
+            return row["number"]
+        in_use = {r["number"] for r in self._all("SELECT number FROM vercenaries WHERE purged_at IS NULL")}
+        top = self._one("SELECT MAX(number) AS n FROM vercenaries")["n"] or first_number - 1
+        number = top + 1
+        if number > reuse_after:
+            retired = sorted({r["number"] for r in self._all(
+                "SELECT number FROM vercenaries WHERE purged_at IS NOT NULL")} - in_use)
+            if retired:
+                number = retired[0]
+        self._run("INSERT INTO vercenaries(user_id, number, sworn_at, purged_at) VALUES(?, ?, ?, NULL) "
+                  "ON CONFLICT(user_id) DO UPDATE SET number = excluded.number, sworn_at = excluded.sworn_at, "
+                  "purged_at = NULL", (user_id, number, time.time()))
+        return number
+
+    def retire_vercenary(self, user_id: int) -> int | None:
+        """A purge: their number is retired. Returns the number, if they had one."""
+        row = self.vercenary(user_id)
+        if not row:
+            return None
+        self._run("UPDATE vercenaries SET purged_at = ? WHERE user_id = ?", (time.time(), user_id))
+        return row["number"]
+
+    def gated_groups(self) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM groups WHERE gate_on = 1")
+
+    def is_exempt(self, chat_id: int, user_id: int) -> bool:
+        return self._one("SELECT 1 FROM gate_exempt WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)) is not None
+
+    def exempt(self, chat_id: int) -> set[int]:
+        return {r["user_id"] for r in self._all("SELECT user_id FROM gate_exempt WHERE chat_id = ?", (chat_id,))}
+
+    def set_exempt(self, chat_id: int, user_id: int, on: bool) -> bool:
+        if on:
+            cur = self._run("INSERT OR IGNORE INTO gate_exempt(chat_id, user_id, added_at) VALUES(?, ?, ?)",
+                            (chat_id, user_id, time.time()))
+        else:
+            cur = self._run("DELETE FROM gate_exempt WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+        return cur.rowcount > 0
+
+    def add_pending(self, chat_id: int, user_id: int, welcome_message_id: int | None) -> None:
+        self._run("INSERT OR REPLACE INTO gate_pending(chat_id, user_id, joined_at, welcome_message_id) "
+                  "VALUES(?, ?, ?, ?)", (chat_id, user_id, time.time(), welcome_message_id))
+
+    def pending(self, chat_id: int, user_id: int) -> sqlite3.Row | None:
+        return self._one("SELECT * FROM gate_pending WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+
+    def pending_for_user(self, user_id: int) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM gate_pending WHERE user_id = ?", (user_id,))
+
+    def all_pending(self) -> list[sqlite3.Row]:
+        return self._all("SELECT * FROM gate_pending ORDER BY joined_at")
+
+    def set_pending_reminder(self, chat_id: int, user_id: int, message_id: int | None) -> None:
+        self._run("UPDATE gate_pending SET reminded_at = ?, reminder_message_id = ? WHERE chat_id = ? AND user_id = ?",
+                  (time.time(), message_id, chat_id, user_id))
+
+    def remove_pending(self, chat_id: int, user_id: int) -> None:
+        self._run("DELETE FROM gate_pending WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+
+    def premark(self, chat_id: int, username: str, kind: str, on: bool = True) -> None:
+        if on:
+            self._run("INSERT OR IGNORE INTO premarks(chat_id, username, kind, added_at) VALUES(?, ?, ?, ?)",
+                      (chat_id, username.lower(), kind, time.time()))
+        else:
+            self._run("DELETE FROM premarks WHERE chat_id = ? AND username = ? AND kind = ?",
+                      (chat_id, username.lower(), kind))
+
+    def premarks(self, chat_id: int, kind: str) -> list[str]:
+        return [r["username"] for r in self._all(
+            "SELECT username FROM premarks WHERE chat_id = ? AND kind = ? ORDER BY username", (chat_id, kind))]
+
+    def apply_premarks(self, chat_id: int, user_id: int, username: str | None) -> list[str]:
+        """Someone marked by username before the bot saw them: mark them by ID now. Returns the kinds."""
+        if not username:
+            return []
+        kinds = [r["kind"] for r in self._all(
+            "SELECT kind FROM premarks WHERE chat_id = ? AND username = ?", (chat_id, username.lower()))]
+        for kind in kinds:
+            if kind == "ambassador":
+                self.set_ambassador(chat_id, user_id, True)
+            elif kind == "exempt":
+                self.set_exempt(chat_id, user_id, True)
+        if kinds:
+            self._run("DELETE FROM premarks WHERE chat_id = ? AND username = ?", (chat_id, username.lower()))
+        return kinds
 
     # ------------------------------------------------------------ ambassadors and raffles
 

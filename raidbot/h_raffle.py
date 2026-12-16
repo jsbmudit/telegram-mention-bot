@@ -581,8 +581,12 @@ async def ambassador_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         lines.append(f"Removed from ambassadors: {names}." if remove else
                      f"Ambassadors added: {names}. They still earn points but aren't in raffles.")
     if unknown:
-        lines.append("I haven't seen " + ", ".join("@" + html.escape(n) for n in unknown) +
-                     " in this group yet. They need to send a message here first.")
+        # Not seen in the group yet (often not joined yet): marked by username, applied when they join.
+        for name in unknown:
+            db.premark(msg.chat_id, name, "ambassador", not remove)
+        names = ", ".join("@" + html.escape(n) for n in unknown)
+        lines.append(f"Unmarked: {names}." if remove else
+                     f"{names}: I haven't seen them here yet. They'll be marked as ambassadors when they join.")
     if not targets and not unknown and args and not remove:
         lines.append("Usage: /ambassador @name, /ambassador remove @name, or /ambassador to list them.")
     current = db.ambassadors(msg.chat_id)
@@ -590,6 +594,9 @@ async def ambassador_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     listed = ", ".join(html.escape(labels.get(u, str(u))) for u in sorted(current, key=lambda u: labels.get(u, "").lower()))
     lines.append(f"<b>Ambassadors ({len(current)}):</b> {listed}" if current else
                  "No ambassadors set. Add them with /ambassador @name.")
+    waiting = db.premarks(msg.chat_id, "ambassador")
+    if waiting:
+        lines.append("<b>Marked, not joined yet:</b> " + ", ".join("@" + html.escape(n) for n in waiting))
     await tell_admin(context, msg, "\n".join(lines), MEDIUM)
 
 
