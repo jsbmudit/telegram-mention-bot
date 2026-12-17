@@ -245,8 +245,8 @@ Press Start on @raids_bot once so it can message you.
     Starts the leaderboard from zero. The bot asks you privately to confirm
     first, then sends you the final standings as a CSV before resetting.
     Only raids started after the reset count. Nothing is deleted: /raidcsv
-    still has every past raid. A raid that's running during the reset doesn't
-    count on the new leaderboard.
+    still has every past raid. A raid that's running during the reset counts
+    on the new leaderboard once it finishes.
 
 /resetleaderboard 4
     Counts the leaderboard (and the raffle round) from raid #4 onwards, for
@@ -358,7 +358,11 @@ The purge
        the invite link; a Vercenary's number is retired) and the group sees
        "@name has been purged: low participation (2 of 9 raids, 22%)",
        "never registered" or "no raids in the last 2 weeks".
-       Remove only works while a purge is running.
+       Remove only works while a purge is running. Pressing it again for
+       someone already gone does nothing.
+       People the bot only knows by username (added with /addusers, never
+       posted) get "Purged by hand" instead: Telegram won't let the bot
+       remove them, so remove them yourself, then press it to announce it.
     3. Finish purge (or /endpurge in the group): the group sees "THE PURGE
        IS COMPLETE" with how many were purged and the next purge date, and
        the chat is unlocked. Nothing is deleted.

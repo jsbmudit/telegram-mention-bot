@@ -190,6 +190,20 @@ async def _onboarding(tmp_path, monkeypatch):
     await h.press(BOB, f"purgego:{chat_id}", dm_chat(BOB))
     assert db.get_group(chat_id)["purge_started_at"] is None
 
+    # Someone added by username who never posted: no ID, so a "Purged by hand" button instead.
+    db.add_usernames(chat_id, ["ghost_user"])
+    db.conn.execute("UPDATE members SET added_at = ? WHERE username = 'ghost_user'", (anchor - 20 * 86400,))
+    db.conn.commit()
+    tg.clear()
+    await h.send(ADMIN, "/inactive 30")
+    assert any("purgeman:" in str(p.get("reply_markup")) and "ghost_user" in str(p.get("reply_markup"))
+               for p in tg.of("sendMessage"))
+    # Pat joins before the purge and is muted, waiting for the oath.
+    pat = {"id": 28, "is_bot": False, "first_name": "Pat", "username": "pat_wait"}
+    h.x.users["patx"] = ("908", "PatX")
+    await h.send(ADMIN, "", new_chat_members=[pat])
+    assert db.pending(chat_id, 28)
+
     # Start purge: the chat is locked and the group is told.
     tg.clear()
     await h.press(ADMIN, f"purgego:{chat_id}", dm_chat(ADMIN))
@@ -212,12 +226,37 @@ async def _onboarding(tmp_path, monkeypatch):
     assert [int(p["user_id"]) for p in tg.of("unbanChatMember")] == [21]
     assert db.vercenary(21) is None and not db.is_member(chat_id, 21)
     assert any("🧹 @nina_new has been purged: low participation (0 of 4 raids, 0%)" in t for t in tg.texts())
+    # A second press (a double tap, or another admin's list) posts nothing more.
+    tg.clear()
+    await h.press(ADMIN, f"purge:{chat_id}:21", dm_chat(ADMIN))
+    assert tg.of("banChatMember") == [] and not any("purged" in t for t in tg.texts())
+    assert db.get_group(chat_id)["purge_removed"] == 1
+    # Purging an exempt member clears it: if they come back, they take the oath.
+    assert db.is_exempt(chat_id, 11)
+    await h.press(ADMIN, f"purge:{chat_id}:11", dm_chat(ADMIN))
+    assert not db.is_exempt(chat_id, 11)
+    # "Purged by hand" announces someone the admin removed in Telegram, once.
+    tg.clear()
+    await h.press(ADMIN, f"purgeman:{chat_id}:ghost_user", dm_chat(ADMIN))
+    assert any("🧹 @ghost_user has been purged: never registered" in t for t in tg.texts())
+    await h.press(ADMIN, f"purgeman:{chat_id}:ghost_user", dm_chat(ADMIN))
+    assert sum("ghost_user has been purged" in t for t in tg.texts()) == 1
+    # Pat takes the oath during the purge: she can chat afterwards (not left muted like the locked chat).
+    await h.dm(pat, f"/start oath{chat_id}")
+    await h.dm(pat, "patx")
+    await h.dm(pat, wallet(28))
+    await h.press(pat, "reg:ok", dm_chat(pat))
+    tg.clear()
+    await h.press(pat, "oath:swear", dm_chat(pat))
+    unmute = [p for p in tg.of("restrictChatMember") if int(p["user_id"]) == 28]
+    assert len(unmute) == 1 and perms(unmute[0]).get("can_send_messages")
+    assert tg.of("getChat") == []  # the permissions saved before the purge, not the locked chat's
 
     # Finish purge: the result and the next date, and the chat opens again.
     tg.clear()
     await h.press(ADMIN, f"purgeend:{chat_id}", dm_chat(ADMIN))
     done = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
-    assert len(done) == 1 and "THE PURGE IS COMPLETE" in done[0] and "1 member purged" in done[0]
+    assert len(done) == 1 and "THE PURGE IS COMPLETE" in done[0] and "3 members purged" in done[0]
     assert "Next purge:" in done[0] and "The chat is open again" in done[0]
     unlock = tg.of("setChatPermissions")
     assert len(unlock) == 1 and perms(unlock[0]).get("can_send_messages")
@@ -250,7 +289,7 @@ async def _onboarding(tmp_path, monkeypatch):
     await h.send(ADMIN, "", new_chat_members=[NINA])
     assert db.pending(chat_id, 21)
     await h.press(NINA, "oath:swear", dm_chat(NINA))
-    assert db.vercenary(21)["number"] == 8
+    assert db.vercenary(21)["number"] == 9  # #8 went to Pat, who swore during the purge
 
     # Admins joining are never gated.
     h.app.bot_data["welcomed"].clear()

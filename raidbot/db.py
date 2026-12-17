@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS groups (
     purge_last_action REAL,
     purge_prev_permissions TEXT,
     purge_removed INTEGER NOT NULL DEFAULT 0,
-    purges_done   INTEGER NOT NULL DEFAULT 0
+    purges_done   INTEGER NOT NULL DEFAULT 0,
+    lb_from_raid_no INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -224,7 +225,7 @@ DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at",
                  "round_notified_for", "gate_on", "purge_report_for", "purge_started_at", "purge_started_by",
-                 "purge_last_action", "purge_prev_permissions", "purge_removed", "purges_done"}
+                 "purge_last_action", "purge_prev_permissions", "purge_removed", "purges_done", "lb_from_raid_no"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
                 "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
@@ -283,6 +284,9 @@ class Database:
                         "purge_prev_permissions TEXT", "purge_removed INTEGER NOT NULL DEFAULT 0",
                         "purges_done INTEGER NOT NULL DEFAULT 0"):
                 self.conn.execute(f"ALTER TABLE groups ADD COLUMN {col}")
+        if "lb_from_raid_no" not in group_cols:
+            # Set by /resetleaderboard N: raids numbered below N never count, even if they finish later.
+            self.conn.execute("ALTER TABLE groups ADD COLUMN lb_from_raid_no INTEGER NOT NULL DEFAULT 0")
         raffle_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raffles)")}
         if raffle_cols and "results_sent_at" not in raffle_cols:
             # When the raffle's results were posted; empty if the bot stopped before posting them.
@@ -539,6 +543,11 @@ class Database:
         )
         return cur.rowcount
 
+    def remove_unseen_member(self, chat_id: int, username: str) -> int:
+        """Remove someone known only by username (added with /addusers, never seen)."""
+        return self._run("DELETE FROM members WHERE chat_id = ? AND user_id IS NULL AND lower(username) = lower(?)",
+                         (chat_id, username)).rowcount
+
     def is_member(self, chat_id: int, user_id: int) -> bool:
         return self._one("SELECT 1 FROM members WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)) is not None
 
@@ -616,11 +625,13 @@ class Database:
 
     def round_raids(self, chat_id: int, since: float, include_running: bool = True) -> list[sqlite3.Row]:
         """The raids of the round that began at `since`, oldest first: those that finished since then
-        (a raid counts in the round it finishes in), plus, if asked, every raid still running."""
+        (a raid counts in the round it finishes in), plus, if asked, every raid still running. Raids
+        numbered below the group's /resetleaderboard N never count."""
         return self._all(
             "SELECT * FROM raids WHERE chat_id = ? AND ((status = 'ended' AND ended_at >= ?) OR (? AND status = 'active')) "
+            "AND raid_no >= COALESCE((SELECT lb_from_raid_no FROM groups WHERE chat_id = ?), 0) "
             "ORDER BY started_at, raid_no",
-            (chat_id, since, 1 if include_running else 0),
+            (chat_id, since, 1 if include_running else 0, chat_id),
         )
 
     def finished_raids_between(self, chat_id: int, start: float, end: float) -> list[sqlite3.Row]:

@@ -26,7 +26,7 @@ from .h_raid import (
 )
 from .h_gate import (
     endpurge_cmd, exempt_cmd, finish_purge_button, gate_cmd, gate_job, mystats_cmd, oath_button, purge_button,
-    purge_report_job, purge_watch_job, start_purge_button,
+    purge_report_job, purge_watch_job, purged_by_hand_button, start_purge_button,
 )
 from .h_raffle import (
     ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, raffle_reminder_job, rafflerules_cmd,
@@ -222,6 +222,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CallbackQueryHandler(oath_button, pattern=r"^oath:swear$"))
     app.add_handler(CallbackQueryHandler(purge_button, pattern=r"^purge:-?\d+:\d+$"))
     app.add_handler(CallbackQueryHandler(start_purge_button, pattern=r"^purgego:-?\d+$"))
+    app.add_handler(CallbackQueryHandler(purged_by_hand_button, pattern=r"^purgeman:-?\d+:[A-Za-z0-9_]{4,32}$"))
     app.add_handler(CallbackQueryHandler(finish_purge_button, pattern=r"^purgeend:-?\d+$"))
     app.add_handler(CallbackQueryHandler(raffle_button, pattern=r"^raffle:(no|go:-?\d+:[\d.]+:[\d.]+:\d+)$"))
 

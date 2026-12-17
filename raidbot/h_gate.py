@@ -94,10 +94,16 @@ async def _mute(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) 
 
 
 async def _unmute(context: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int) -> None:
-    """Back to what everyone in the group may do (the permissions from before a /raidlock, if one is on)."""
-    lock = get_db(context).active_lock(chat_id)
+    """Back to what everyone in the group may do: the permissions from before a purge or a /raidlock
+    if one is on (during those the group's own permissions are "nothing", which would keep them muted)."""
+    db = get_db(context)
+    lock = db.active_lock(chat_id)
+    group = db.get_group(chat_id)
     perms = None
-    if lock and lock["prev_permissions"]:
+    if group and group["purge_started_at"]:
+        saved = group["purge_prev_permissions"]
+        perms = ChatPermissions.de_json(json.loads(saved), context.bot) if saved else FALLBACK_PERMISSIONS
+    elif lock and lock["prev_permissions"]:
         perms = ChatPermissions.de_json(json.loads(lock["prev_permissions"]), context.bot)
     if perms is None:
         try:
@@ -375,7 +381,7 @@ def build_purge_report(db, chat_id: int, days: int, skip: set[int], now: float):
         if people:
             total += len(people)
             lines += ["", f"<b>{title} ({len(people)})</b>", *_people(people, now, with_last)]
-            removable += [p for p in people if p["user_id"]]
+            removable += [p for p in people if p["user_id"] or p["username"]]
     if not total:
         lines += ["", "Nobody was completely inactive. 🎉"]
     if found["new"]:
@@ -404,10 +410,14 @@ def _remove_buttons(db, chat_id: int, people: list[dict]) -> list[InlineKeyboard
     rows = []
     for p in people:
         label = p["username"] and "@" + p["username"] or p["name"] or "member"
-        v = db.vercenary(p["user_id"])
+        v = db.vercenary(p["user_id"]) if p["user_id"] else None
         if v:
             label += f" #{v['number']}"
-        rows.append([InlineKeyboardButton(f"Remove {label}", callback_data=f"purge:{chat_id}:{p['user_id']}")])
+        if p["user_id"]:
+            rows.append([InlineKeyboardButton(f"Remove {label}", callback_data=f"purge:{chat_id}:{p['user_id']}")])
+        else:  # known only by username: Telegram won't let a bot remove them, so it's done by hand
+            rows.append([InlineKeyboardButton(f"Purged by hand: {label}",
+                                              callback_data=f"purgeman:{chat_id}:{p['username']}")])
     return [InlineKeyboardMarkup(rows[i:i + BUTTONS_PER_MESSAGE]) for i in range(0, len(rows), BUTTONS_PER_MESSAGE)]
 
 
@@ -431,8 +441,11 @@ async def send_purge_report(context: ContextTypes.DEFAULT_TYPE, chat_id: int, da
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                     "🧹 Start purge", callback_data=f"purgego:{chat_id}")]]))
         for markup in _remove_buttons(db, chat_id, removable):
-            await context.bot.send_message(admin_id, "Remove someone from the group (one at a time; they can rejoin "
-                                                     "with the invite link):", reply_markup=markup)
+            await context.bot.send_message(
+                admin_id, "Remove someone from the group (one at a time; they can rejoin with the invite link). "
+                          "\"Purged by hand\" is for people I only know by username: Telegram won't let me remove "
+                          "them, so remove them yourself in Telegram, then press it to announce it.",
+                reply_markup=markup)
     except TelegramError as e:
         log.info("Couldn't send the purge list to %s: %s", admin_id, e)
         return False
@@ -613,6 +626,11 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not group or not group["purge_started_at"]:
         await query.answer("Start the purge first (🧹 Start purge), so the group sees it.", show_alert=True)
         return
+    if not await _in_group(context, chat_id, user_id):
+        # Already removed (a second press, another admin's list) or they left: nothing to announce.
+        await query.answer("They're already out of the group.", show_alert=True)
+        await _drop_button(query)
+        return
     now = time.time()
     reason = purge_reason(db, chat_id, user_id, now)
     member = next((m for m in db.list_members(chat_id) if m["user_id"] == user_id), None)
@@ -622,16 +640,28 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     number = db.retire_vercenary(user_id)
     db.remove_member(chat_id, user_id)
+    db.set_exempt(chat_id, user_id, False)  # if they come back, they take the oath like anyone new
     row = db.pending(chat_id, user_id)
     if row:
         await _clear_pending(context, row)
+    await _announce_purged(context, chat_id, name, reason)
+    await query.answer("Removed" + (f": Vercenary #{number} retired" if number else ""))
+    await _drop_button(query)
+
+
+async def _announce_purged(context: ContextTypes.DEFAULT_TYPE, chat_id: int, name: str, reason: str) -> None:
+    db = get_db(context)
+    group = db.get_group(chat_id)
     db.set_group(chat_id, "purge_removed", (group["purge_removed"] or 0) + 1)
-    db.set_group(chat_id, "purge_last_action", now)
+    db.set_group(chat_id, "purge_last_action", time.time())
     try:
         await context.bot.send_message(chat_id, f"🧹 {name} has been purged: {reason}", parse_mode=ParseMode.HTML)
     except TelegramError as e:
         log.warning("Couldn't announce a purge in chat %s: %s", chat_id, e)
-    await query.answer("Removed" + (f": Vercenary #{number} retired" if number else ""))
+
+
+async def _drop_button(query) -> None:
+    """Take the pressed button off the list, so it can't be pressed again."""
     markup = query.message.reply_markup
     keep = [r for r in (markup.inline_keyboard if markup else []) if r[0].callback_data != query.data]
     try:
@@ -641,6 +671,30 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await query.message.edit_text("Everyone on this list who you removed is out.")
     except TelegramError:
         pass
+
+
+async def purged_by_hand_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """For someone known only by username: the admin removed them in Telegram; this announces it."""
+    query = update.callback_query
+    _, chat_id, username = query.data.split(":", 2)
+    chat_id = int(chat_id)
+    if not await is_admin(context, chat_id, user_id=query.from_user.id):
+        await query.answer("Only admins can do this.", show_alert=True)
+        return
+    db = get_db(context)
+    group = db.get_group(chat_id)
+    if not group or not group["purge_started_at"]:
+        await query.answer("Start the purge first (🧹 Start purge), so the group sees it.", show_alert=True)
+        return
+    if not db.remove_unseen_member(chat_id, username):
+        await query.answer("Already done, or they've posted since: run /inactive again to get a normal "
+                           "Remove button for them.", show_alert=True)
+        await _drop_button(query)
+        return
+    db.premark(chat_id, username, "exempt", False)
+    await _announce_purged(context, chat_id, "@" + html.escape(username), "never registered")
+    await query.answer("Announced. Make sure you've removed them in Telegram.")
+    await _drop_button(query)
 
 
 async def purge_report_job(context: ContextTypes.DEFAULT_TYPE) -> None:
