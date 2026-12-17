@@ -42,6 +42,10 @@ async def lock_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if db.active_lock(msg.chat_id):
         await tell_admin(context, msg, "The chat is already locked. Use /raidunlock first.")
         return
+    group = db.get_group(msg.chat_id)
+    if group and group["purge_started_at"]:
+        await tell_admin(context, msg, "A purge is running. Finish it first (Finish purge, or /endpurge).")
+        return
     raids = db.active_raids(msg.chat_id)
     if not raids:
         await tell_admin(context, msg, "There's no live raid. Start one with @raidall first.")

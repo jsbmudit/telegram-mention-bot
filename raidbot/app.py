@@ -24,7 +24,10 @@ from .h_raid import (
     TRIGGER_RE, all_cmd, end_raid, endraid_button, endraid_cmd, on_trigger_text, post_raid_update, raidall_cmd,
     refresh_ongoing_messages, tracking_job,
 )
-from .h_gate import exempt_cmd, gate_cmd, gate_job, mystats_cmd, oath_button, purge_button, purge_report_job
+from .h_gate import (
+    endpurge_cmd, exempt_cmd, finish_purge_button, gate_cmd, gate_job, mystats_cmd, oath_button, purge_button,
+    purge_report_job, purge_watch_job, start_purge_button,
+)
 from .h_raffle import (
     ambassador_cmd, finish_interrupted_raffles, raffle_button, raffle_cmd, raffle_reminder_job, rafflerules_cmd,
     round_job,
@@ -64,6 +67,7 @@ GROUP_COMMANDS = [
     BotCommand("ambassador", "Admins: leave someone out of raffles"),
     BotCommand("gate", "Admins: new members take the oath first (/gate on, /gate off)"),
     BotCommand("exempt", "Admins: let someone skip the oath"),
+    BotCommand("endpurge", "Admins: finish a running purge"),
     BotCommand("feedon", "Admins: post an X account's posts here"),
     BotCommand("feedoff", "Admins: stop an X feed"),
     BotCommand("feeds", "Admins: list X feeds"),
@@ -201,7 +205,7 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
         "members": members_cmd, "inactive": inactive_cmd, "template": template_cmd, "templates": templates_cmd,
         "deltemplate": deltemplate_cmd, "feedon": feedon_cmd, "feedoff": feedoff_cmd, "feeds": feeds_cmd, "greet": welcome_cmd, "raidcsv": raidcsv_cmd,
         "resetleaderboard": resetleaderboard_cmd, "raffle": raffle_cmd, "ambassador": ambassador_cmd,
-        "gate": gate_cmd, "exempt": exempt_cmd,
+        "gate": gate_cmd, "exempt": exempt_cmd, "endpurge": endpurge_cmd,
     }
     for name, fn in commands.items():
         app.add_handler(CommandHandler(name, fn, filters=groups))
@@ -217,6 +221,8 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     app.add_handler(CallbackQueryHandler(resetleaderboard_button, pattern=r"^lbreset:(-?\d+(:\d+)?|no)$"))
     app.add_handler(CallbackQueryHandler(oath_button, pattern=r"^oath:swear$"))
     app.add_handler(CallbackQueryHandler(purge_button, pattern=r"^purge:-?\d+:\d+$"))
+    app.add_handler(CallbackQueryHandler(start_purge_button, pattern=r"^purgego:-?\d+$"))
+    app.add_handler(CallbackQueryHandler(finish_purge_button, pattern=r"^purgeend:-?\d+$"))
     app.add_handler(CallbackQueryHandler(raffle_button, pattern=r"^raffle:(no|go:-?\d+:[\d.]+:[\d.]+:\d+)$"))
 
     trigger = filters.Regex(TRIGGER_RE) | filters.CaptionRegex(TRIGGER_RE)
@@ -233,7 +239,8 @@ def build_app(cfg: Config, request=None, rate_limit: bool = True) -> Application
     jq.run_repeating(round_job, interval=3600, first=90, name="raffle_round")
     jq.run_repeating(raffle_reminder_job, interval=300, first=100, name="raffle_reminder")
     jq.run_repeating(gate_job, interval=300, first=110, name="gate")
-    jq.run_repeating(purge_report_job, interval=3600, first=120, name="purge_report")
+    jq.run_repeating(purge_report_job, interval=300, first=120, name="purge_report")
+    jq.run_repeating(purge_watch_job, interval=60, first=50, name="purge_watch")
     jq.run_once(finish_interrupted_raffles, when=20, name="raffle_results_after_restart")
     jq.run_repeating(backup_job, interval=600, first=120, name="backup")
     return app

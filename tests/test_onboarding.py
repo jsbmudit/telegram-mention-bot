@@ -181,19 +181,65 @@ async def _onboarding(tmp_path, monkeypatch):
     buttons = [p for p in tg.of("sendMessage") if "Remove someone" in p["text"]]
     assert buttons and f"purge:{chat_id}:21" in str(buttons[0]["reply_markup"])
 
-    # Only admins can press Remove. An admin's press removes her (she can rejoin) and retires #6.
+    assert any("Start purge" in str(p.get("reply_markup")) for p in tg.of("sendMessage"))
+
+    # Remove only works during a purge, and only for admins.
+    tg.clear()
+    await h.press(ADMIN, f"purge:{chat_id}:21", dm_chat(ADMIN))
+    assert tg.of("banChatMember") == [] and db.vercenary(21)
+    await h.press(BOB, f"purgego:{chat_id}", dm_chat(BOB))
+    assert db.get_group(chat_id)["purge_started_at"] is None
+
+    # Start purge: the chat is locked and the group is told.
+    tg.clear()
+    await h.press(ADMIN, f"purgego:{chat_id}", dm_chat(ADMIN))
+    locks = tg.of("setChatPermissions")
+    assert len(locks) == 1 and not perms(locks[0]).get("can_send_messages")
+    start = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
+    assert len(start) == 1 and "THE PURGE HAS BEGUN" in start[0] and "Purge #1" in start[0]
+    assert db.get_group(chat_id)["purge_started_at"]
+    # No /raidlock while a purge runs.
+    tg.clear()
+    await h.send(ADMIN, "/raidlock 5 30m")
+    assert any("A purge is running" in t for t in tg.texts()) and tg.of("setChatPermissions") == []
+
+    # Remove: she's out (she can rejoin), #6 is retired, and the group sees why, with her numbers.
     tg.clear()
     await h.press(BOB, f"purge:{chat_id}:21", dm_chat(BOB))
-    assert tg.of("banChatMember") == [] and db.vercenary(21)
+    assert tg.of("banChatMember") == []  # not an admin
     await h.press(ADMIN, f"purge:{chat_id}:21", dm_chat(ADMIN))
     assert [int(p["user_id"]) for p in tg.of("banChatMember")] == [21]
     assert [int(p["user_id"]) for p in tg.of("unbanChatMember")] == [21]
     assert db.vercenary(21) is None and not db.is_member(chat_id, 21)
+    assert any("🧹 @nina_new has been purged: low participation (0 of 4 raids, 0%)" in t for t in tg.texts())
+
+    # Finish purge: the result and the next date, and the chat opens again.
+    tg.clear()
+    await h.press(ADMIN, f"purgeend:{chat_id}", dm_chat(ADMIN))
+    done = [p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == chat_id]
+    assert len(done) == 1 and "THE PURGE IS COMPLETE" in done[0] and "1 member purged" in done[0]
+    assert "Next purge:" in done[0] and "The chat is open again" in done[0]
+    unlock = tg.of("setChatPermissions")
+    assert len(unlock) == 1 and perms(unlock[0]).get("can_send_messages")
+    assert tg.of("deleteMessage") == []  # nothing is deleted
+    group = db.get_group(chat_id)
+    assert group["purge_started_at"] is None and group["purges_done"] == 1
+
+    # Left alone for 30 minutes, a purge finishes by itself.
+    from raidbot.h_gate import purge_watch_job
+    await h.press(ADMIN, f"purgego:{chat_id}", dm_chat(ADMIN))
+    assert "Purge #2" in tg.texts()[-1]
+    db.set_group(chat_id, "purge_last_action", time.time() - 31 * 60)
+    tg.clear()
+    await purge_watch_job(h.ctx)
+    assert any("Nobody was purged this time" in t for t in tg.texts())
+    assert any("finished by itself" in t for t in tg.texts())  # the admin is told privately
+    assert db.get_group(chat_id)["purge_started_at"] is None
 
     # At the end of a cycle the admins get the list automatically, once.
     tg.clear()
     await purge_report_job(h.ctx)
-    assert any("the 2-week cycle is over" in p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == ADMIN["id"])
+    assert any("the purge is due at 2 PM UTC" in p["text"] for p in tg.of("sendMessage") if int(p["chat_id"]) == ADMIN["id"])
     tg.clear()
     await purge_report_job(h.ctx)
     assert tg.of("sendMessage") == []
@@ -231,6 +277,11 @@ def test_cycles_and_zones():
     # In for the whole cycle: checked at its end. Joined mid-cycle: at the end of their first full one.
     assert purge.first_check(purge.CYCLE_ANCHOR - 1, purge.CYCLE_ANCHOR + 86400) == end
     assert purge.first_check(purge.CYCLE_ANCHOR + 3 * 86400, purge.CYCLE_ANCHOR + 4 * 86400) == end + 14 * 86400
+    # The next purge after one run on a purge Friday is 2 weeks later, also if run a bit before 1:30 PM.
+    friday = purge.CYCLE_ANCHOR + 14 * 86400
+    assert purge.next_purge(friday + 30 * 60) == friday + 14 * 86400
+    assert purge.next_purge(friday - 15 * 60) == friday + 14 * 86400
+    assert purge.next_purge(friday + 3 * 86400) == friday + 14 * 86400
     assert [purge.zone(p) for p in (90, 70, 60, 50, 40, 30, 10)] == [
         "safe, in the raffle", "safe, in the raffle", "safe", "safe", "caution: you need to participate more",
         "caution: you need to participate more", "purge zone"]

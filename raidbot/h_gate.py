@@ -413,7 +413,8 @@ def _remove_buttons(db, chat_id: int, people: list[dict]) -> list[InlineKeyboard
 
 async def send_purge_report(context: ContextTypes.DEFAULT_TYPE, chat_id: int, days: int, admin_id: int,
                             title: str | None = None) -> bool:
-    """The purge list, privately, with a Remove button per person. False if it couldn't be sent."""
+    """The purge list, privately: a Start purge button, the list, and a Remove button per person.
+    False if it couldn't be sent."""
     from .h_raffle import split_message
     db = get_db(context)
     skip = set(await admin_ids(context, chat_id)) | {context.bot.id}
@@ -423,6 +424,12 @@ async def send_purge_report(context: ContextTypes.DEFAULT_TYPE, chat_id: int, da
         for i, part in enumerate(split_message(lines)):
             await context.bot.send_message(admin_id, (header if i == 0 else "") + part, parse_mode=ParseMode.HTML,
                                            disable_web_page_preview=True)
+        if removable:
+            await context.bot.send_message(
+                admin_id, "Ready? Starting the purge locks the chat and announces it. Then press Remove for "
+                          "each person (the group sees each one), and Finish purge when you're done.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "🧹 Start purge", callback_data=f"purgego:{chat_id}")]]))
         for markup in _remove_buttons(db, chat_id, removable):
             await context.bot.send_message(admin_id, "Remove someone from the group (one at a time; they can rejoin "
                                                      "with the invite link):", reply_markup=markup)
@@ -432,8 +439,166 @@ async def send_purge_report(context: ContextTypes.DEFAULT_TYPE, chat_id: int, da
     return True
 
 
+# ---------------------------------------------------------------- the purge itself
+
+PURGE_START = ("🧹 <b>THE PURGE HAS BEGUN</b> 🧹\n"
+               "Purge #{number} · The chat is locked until it's over.\n\n"
+               "Every 2 weeks we remove anyone who isn't showing up for raids. If you're still here when it "
+               "ends, you made the cut ⚔️")
+
+
+def _purge_date(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%A, %b %d").replace(" 0", " ")
+
+
+def purge_end_text(removed: int, now: float) -> str:
+    next_end = purge.next_purge(now)
+    result = (f"{removed} member{'' if removed == 1 else 's'} purged. Everyone still here made the cut ⚔️"
+              if removed else "Nobody was purged this time. Everyone made the cut ⚔️")
+    return ("✅ <b>THE PURGE IS COMPLETE</b>\n"
+            f"{result}\n\n"
+            f"Next purge: {_purge_date(next_end)}. Stay above {purge.PURGE_BELOW}% participation to stay in.\n"
+            "The chat is open again.")
+
+
+def purge_reason(db, chat_id: int, user_id: int, now: float) -> str:
+    """Why someone is being purged, for the group: their numbers if they're a Vercenary below 30%
+    last cycle, otherwise not registered or no raids in the last 2 weeks."""
+    member = next((m for m in db.list_members(chat_id) if m["user_id"] == user_id), None)
+    cycle = purge.last_finished_cycle(now)
+    if member and db.vercenary(user_id) and cycle and purge.member_start(member) <= cycle[0]:
+        p = purge.participation(db, chat_id, user_id, cycle[0], cycle[1], purge.member_start(member))
+        if p.percent is not None and p.percent < purge.PURGE_BELOW:
+            return f"low participation ({p.joined} of {p.counted} raids, {p.percent:.0f}%)"
+    if not member or not member["registered"]:
+        return "never registered"
+    last = db.last_raid_comments(chat_id).get(user_id)
+    if not last or last < now - purge.CYCLE_DAYS * 86400:
+        return "no raids in the last 2 weeks"
+    return "low participation"
+
+
+async def start_purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """🧹 Start purge: lock the chat, announce it, and give the admin the Finish button."""
+    query = update.callback_query
+    chat_id = int(query.data.split(":")[1])
+    if not await is_admin(context, chat_id, user_id=query.from_user.id):
+        await query.answer("Only admins can start a purge.", show_alert=True)
+        return
+    db = get_db(context)
+    group = db.get_group(chat_id)
+    if group["purge_started_at"]:
+        await query.answer("A purge is already running.", show_alert=True)
+        return
+    lock = db.active_lock(chat_id)
+    if lock:
+        raid = db.get_raid(lock["raid_id"])
+        await query.answer(f"The chat is locked for raid #{raid['raid_no'] if raid else '?'}. "
+                           "Unlock it with /raidunlock first.", show_alert=True)
+        return
+    try:
+        chat = await context.bot.get_chat(chat_id)
+        prev = json.dumps(chat.permissions.to_dict()) if chat.permissions else None
+        await context.bot.set_chat_permissions(chat_id, ChatPermissions.no_permissions(),
+                                               use_independent_chat_permissions=True)
+    except TelegramError as e:
+        log.warning("Couldn't lock chat %s for the purge: %s", chat_id, e)
+        await query.answer("I couldn't lock the chat. Do I have the 'Ban users' right?", show_alert=True)
+        return
+    now = time.time()
+    for field, value in (("purge_started_at", now), ("purge_started_by", query.from_user.id),
+                         ("purge_last_action", now), ("purge_prev_permissions", prev), ("purge_removed", 0)):
+        db.set_group(chat_id, field, value)
+    await query.answer("The purge has started.")
+    try:
+        await context.bot.send_message(chat_id, PURGE_START.format(number=(group["purges_done"] or 0) + 1),
+                                       parse_mode=ParseMode.HTML)
+    except TelegramError as e:
+        log.warning("Couldn't announce the purge in chat %s: %s", chat_id, e)
+    try:
+        await query.message.edit_text("🧹 The purge is running and the chat is locked. Press Remove for each person, "
+                                      "then Finish purge. It finishes by itself after 30 minutes without a Remove.",
+                                      reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                          "✅ Finish purge", callback_data=f"purgeend:{chat_id}")]]))
+    except TelegramError:
+        pass
+
+
+async def finish_purge(context: ContextTypes.DEFAULT_TYPE, chat_id: int, automatic: bool = False) -> bool:
+    """End a running purge: announce the result and the next date, and unlock the chat. Nothing is deleted."""
+    db = get_db(context)
+    group = db.get_group(chat_id)
+    if not group or not group["purge_started_at"]:
+        return False
+    perms = FALLBACK_PERMISSIONS
+    if group["purge_prev_permissions"]:
+        perms = ChatPermissions.de_json(json.loads(group["purge_prev_permissions"]), context.bot)
+    try:
+        await context.bot.set_chat_permissions(chat_id, perms, use_independent_chat_permissions=True)
+    except TelegramError as e:
+        log.warning("Couldn't unlock chat %s after the purge: %s", chat_id, e)
+        return False  # still running: the next check tries again
+    removed = group["purge_removed"] or 0
+    started_by = group["purge_started_by"]
+    for field, value in (("purge_started_at", None), ("purge_started_by", None), ("purge_last_action", None),
+                         ("purge_prev_permissions", None), ("purge_removed", 0),
+                         ("purges_done", (group["purges_done"] or 0) + 1)):
+        db.set_group(chat_id, field, value)
+    try:
+        await context.bot.send_message(chat_id, purge_end_text(removed, time.time()), parse_mode=ParseMode.HTML)
+    except TelegramError as e:
+        log.warning("Couldn't announce the end of the purge in chat %s: %s", chat_id, e)
+    if automatic and started_by:
+        try:
+            await context.bot.send_message(started_by, "The purge finished by itself after 30 minutes without a "
+                                                       "Remove, and the chat is open again.")
+        except TelegramError:
+            pass
+    return True
+
+
+async def finish_purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    chat_id = int(query.data.split(":")[1])
+    if not await is_admin(context, chat_id, user_id=query.from_user.id):
+        await query.answer("Only admins can finish a purge.", show_alert=True)
+        return
+    if not get_db(context).get_group(chat_id)["purge_started_at"]:
+        await query.answer("There's no purge running.")
+        return
+    done = await finish_purge(context, chat_id)
+    await query.answer("The purge is complete." if done else "I couldn't unlock the chat. Try again.",
+                       show_alert=not done)
+    if done:
+        try:
+            await query.message.edit_text("✅ The purge is complete and the chat is open again.")
+        except TelegramError:
+            pass
+
+
+async def endpurge_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/endpurge in the group: the same as Finish purge, in case the button is lost."""
+    msg = update.effective_message
+    if not is_group(update) or not await is_admin(context, msg.chat_id, msg):
+        return
+    if not await finish_purge(context, msg.chat_id):
+        await tell_admin(context, msg, "There's no purge running.")
+
+
+async def purge_watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs every minute: a purge left 30 minutes without a Remove finishes by itself, so the
+    chat never stays locked by accident."""
+    db = get_db(context)
+    now = time.time()
+    for group in db.all_groups():
+        last = group["purge_last_action"] or group["purge_started_at"]
+        if group["purge_started_at"] and now - last >= purge.AUTO_FINISH_AFTER:
+            await finish_purge(context, group["chat_id"], automatic=True)
+
+
 async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """One Remove button: removes that person (they can rejoin with the link) and retires their number."""
+    """One Remove button, during a purge: removes that person (they can rejoin with the link), retires
+    their number, and tells the group why."""
     query = update.callback_query
     _, chat_id, user_id = query.data.split(":")
     chat_id, user_id = int(chat_id), int(user_id)
@@ -444,6 +609,14 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await query.answer("That's an admin; remove them by hand if you really mean to.", show_alert=True)
         return
     db = get_db(context)
+    group = db.get_group(chat_id)
+    if not group or not group["purge_started_at"]:
+        await query.answer("Start the purge first (🧹 Start purge), so the group sees it.", show_alert=True)
+        return
+    now = time.time()
+    reason = purge_reason(db, chat_id, user_id, now)
+    member = next((m for m in db.list_members(chat_id) if m["user_id"] == user_id), None)
+    name = mention_html(user_id, member["username"], member["name"]) if member else _mention(db, user_id)
     if not await _remove(context, chat_id, user_id):
         await query.answer("I couldn't remove them. Do I have the 'Ban users' right?", show_alert=True)
         return
@@ -452,6 +625,12 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     row = db.pending(chat_id, user_id)
     if row:
         await _clear_pending(context, row)
+    db.set_group(chat_id, "purge_removed", (group["purge_removed"] or 0) + 1)
+    db.set_group(chat_id, "purge_last_action", now)
+    try:
+        await context.bot.send_message(chat_id, f"🧹 {name} has been purged: {reason}", parse_mode=ParseMode.HTML)
+    except TelegramError as e:
+        log.warning("Couldn't announce a purge in chat %s: %s", chat_id, e)
     await query.answer("Removed" + (f": Vercenary #{number} retired" if number else ""))
     markup = query.message.reply_markup
     keep = [r for r in (markup.inline_keyboard if markup else []) if r[0].callback_data != query.data]
@@ -459,13 +638,14 @@ async def purge_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if keep:
             await query.message.edit_reply_markup(InlineKeyboardMarkup(keep))
         else:
-            await query.message.edit_text("Done: everyone on this list who you removed is out.")
+            await query.message.edit_text("Everyone on this list who you removed is out.")
     except TelegramError:
         pass
 
 
 async def purge_report_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Runs every hour. When a 2-week cycle ends, every admin of a gated group gets the purge list once."""
+    """Runs every few minutes. When a 2-week cycle ends (purge Fridays, 1:30 PM UTC), every admin of a
+    gated group gets the purge list once, 30 minutes before the 2 PM purge."""
     db = get_db(context)
     cycle = purge.last_finished_cycle(time.time())
     if not cycle:
@@ -478,7 +658,7 @@ async def purge_report_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         for admin_id in await admin_ids(context, group["chat_id"]):
             if admin_id != context.bot.id:
                 await send_purge_report(context, group["chat_id"], purge.CYCLE_DAYS, admin_id,
-                                        f"{group['title'] or 'Your group'}: the 2-week cycle is over")
+                                        f"{group['title'] or 'Your group'}: the purge is due at 2 PM UTC")
 
 
 # ---------------------------------------------------------------- /mystats
@@ -536,7 +716,7 @@ def stats_text(db, chat_id: int, title: str, user_id: int, now: float, percent: 
         judged_at = purge.first_check(since, now)
         days = max(0, int((judged_at - now) // 86400))
         when = "today" if days == 0 else f"in {days} day{'' if days == 1 else 's'}"
-        lines.append(f"🧹 Next purge check: {when} ({_date(judged_at)})"
+        lines.append(f"🧹 Next purge check: {when} ({_purge_date(judged_at)}, 2 PM UTC)"
                      + ("" if since <= start else ", your first one, 2 weeks after you joined"))
     return "\n".join(lines)
 
