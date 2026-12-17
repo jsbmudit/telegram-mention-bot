@@ -26,6 +26,10 @@ log = logging.getLogger(__name__)
 
 ASK_X, ASK_WALLET, CONFIRM = range(3)
 
+# Shown where the Verona address is asked for: plenty of people don't have one yet.
+NO_ADDRESS_HELP = ("Don't have a Verona address yet? Create your Meta account at https://app.burnt.com/ "
+                   "by connecting your Google account or using any email. Then copy your address and send it here.")
+
 
 REGISTER_PROMPT_SECONDS = 15
 _PROMPT_PAYLOAD_RE = re.compile(r"^reg(-?\d+)_(\d+)$")
@@ -131,8 +135,10 @@ async def got_x(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
     context.user_data["reg"] = {"x_handle": handle, "x_user_id": x_user_id}
     await msg.reply_text(
-        f"Got it: @{handle}\n\n<b>Now your Verona address.</b> Send it on its own. It starts with xion1",
+        f"Got it: @{handle}\n\n<b>Now your Verona address.</b> Send it on its own. It starts with xion1\n\n"
+        + NO_ADDRESS_HELP,
         parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
     )
     return ASK_WALLET
 
@@ -143,7 +149,9 @@ async def got_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if not wallet:
         await msg.reply_text(
             "That isn't a valid Verona address. It should start with xion1. "
-            "Copy it again from your wallet and send it."
+            "Copy it again from your wallet and send it.\n\n" + NO_ADDRESS_HELP,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
         )
         return ASK_WALLET
     owner = get_db(context).wallet_owner(wallet)
