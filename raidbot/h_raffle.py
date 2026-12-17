@@ -393,6 +393,7 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
         winners_json=json.dumps([[d.prize_no, d.user_id] for d in draws]), started_by=started_by,
     )
     db.set_group(chat_id, "lb_reset_at", now)
+    db.set_group(chat_id, "lb_from_raid_no", 0)
 
     # 3. The show: live spins one by one. Then the spins are joined into one video for anyone
     #    who missed it, and the separate spin messages are removed so the chat stays clean.

@@ -74,6 +74,8 @@ class FakeTelegram(BaseRequest):
                 content = f[1] if isinstance(f, tuple) else f
                 self.files.append(content)
         self.calls.append((name, params))
+        if name == "banChatMember":  # like Telegram: a removed person is no longer a member
+            self.not_members = getattr(self, "not_members", set()) | {int(params["user_id"])}
         if name == "editMessageText" and getattr(self, "fail_edit", False):
             return 400, json.dumps({"ok": False, "error_code": 400,
                                     "description": "Bad Request: message to edit not found"}).encode()

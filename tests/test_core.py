@@ -276,3 +276,14 @@ def test_group_upgrade_moves_everything(tmp_path):
     assert db.get_state(f"rules_message:{new}") == "77" and db.get_state(f"rules_message:{CHAT}") is None
     # Running it again (Telegram sends the note in both groups) changes nothing.
     assert db.migrate_chat(CHAT, new) is False
+
+
+def test_reset_from_a_raid_keeps_earlier_raids_out(tmp_path):
+    db = setup_db(tmp_path)
+    raids = [db.create_raid(CHAT, str(800 + n), "https://x.com/p/status/1", 1, 3600, n) for n in range(1, 4)]
+    # Raids 1 and 2 (tests) are still running when the leaderboard is set to count from raid 3.
+    db.set_group(CHAT, "lb_reset_at", raids[2]["started_at"])
+    db.set_group(CHAT, "lb_from_raid_no", 3)
+    for r in raids:
+        db.finish_raid(r["id"], "test")
+    assert [r["raid_no"] for r in db.round_raids(CHAT, raids[2]["started_at"])] == [3]
