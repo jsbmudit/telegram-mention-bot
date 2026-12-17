@@ -338,18 +338,33 @@ FOR ADMINS: ONBOARDING AND PURGES
     /exempt remove @name undoes it, /exempt on its own lists them.
 
 Purge cycles
-    Every 2 weeks (starting Mondays, UTC) each Vercenary's participation is
-    the share of the cycle's finished raids they commented on. 70%+ is safe
-    and in the raffle, 50 to 70% safe, 30 to 50% a caution, below 30% purge.
-    Someone is only judged once they've been in the group for a whole cycle.
-    When a cycle ends, every admin gets the purge list privately.
+    Every other Friday is a purge: the list comes to admins at 1:30 PM UTC
+    and the purge is at 2 PM UTC (the first on Friday 18 Dec). Each
+    Vercenary's participation is the share of the cycle's finished raids
+    they commented on: 70%+ safe and in the raffle, 50 to 70% safe, 30 to
+    50% a caution, below 30% purge. Someone is only judged once they've been
+    in the group for a whole 2-week cycle.
 
 /inactive
 /inactive 30
     The purge list, privately: everyone with no raid comments in the last 14
     days (or the days you give), plus Vercenaries below 30% in the last cycle.
-    Each person has a Remove button, one at a time. Removing someone lets them
-    rejoin with the link, and retires their Vercenary number.
+    It comes with a Start purge button and a Remove button per person.
+
+The purge
+    1. Start purge: the chat is locked and the group sees
+       "THE PURGE HAS BEGUN, Purge #N".
+    2. Remove, one person at a time: they're removed (they can rejoin with
+       the invite link; a Vercenary's number is retired) and the group sees
+       "@name has been purged: low participation (2 of 9 raids, 22%)",
+       "never registered" or "no raids in the last 2 weeks".
+       Remove only works while a purge is running.
+    3. Finish purge (or /endpurge in the group): the group sees "THE PURGE
+       IS COMPLETE" with how many were purged and the next purge date, and
+       the chat is unlocked. Nothing is deleted.
+    If nothing happens for 30 minutes, the purge finishes by itself.
+    A purge can't start while the chat is locked with /raidlock, and
+    /raidlock can't start during a purge.
 
 
 FOR THE BOT OWNER: BACKUPS

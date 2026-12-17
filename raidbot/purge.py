@@ -1,6 +1,7 @@
 """Participation and the 2-week purge cycles, kept apart from Telegram so they can be tested.
 
-- Cycles are 2 weeks long and start on Mondays at 00:00 UTC (the first one on 14 Dec 2026).
+- Cycles are 2 weeks long and end on purge Fridays at 1:30 PM UTC, when admins get the purge
+  list, 30 minutes before the 2 PM purge. The first one ends on Friday 18 Dec 2026.
 - Participation in a cycle is the share of its finished raids someone commented on. Only raids
   since they could take part count (they registered and were in the group), plus any earlier
   one they still commented on.
@@ -17,7 +18,9 @@ from datetime import datetime, timezone
 from .db import Database
 
 CYCLE_DAYS = 14
-CYCLE_ANCHOR = datetime(2026, 12, 14, tzinfo=timezone.utc).timestamp()  # a Monday
+CYCLE_ANCHOR = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc).timestamp()  # a Friday, 1:30 PM UTC
+PURGE_HOUR_UTC = 14  # the purge itself is at 2 PM UTC
+AUTO_FINISH_AFTER = 30 * 60  # a purge left without any action for this long finishes by itself
 PURGE_BELOW = 30
 CAUTION_BELOW = 50
 RAFFLE_FROM = 70

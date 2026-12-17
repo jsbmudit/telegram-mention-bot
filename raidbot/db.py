@@ -16,7 +16,13 @@ CREATE TABLE IF NOT EXISTS groups (
     lb_reset_at   REAL NOT NULL DEFAULT 0,
     round_notified_for REAL,
     gate_on       INTEGER NOT NULL DEFAULT 0,
-    purge_report_for REAL
+    purge_report_for REAL,
+    purge_started_at REAL,
+    purge_started_by INTEGER,
+    purge_last_action REAL,
+    purge_prev_permissions TEXT,
+    purge_removed INTEGER NOT NULL DEFAULT 0,
+    purges_done   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -217,7 +223,8 @@ CREATE TABLE IF NOT EXISTS bot_state (
 DEFAULT_TEMPLATE = "default"
 
 _GROUP_FIELDS = {"title", "template_html", "welcome_html", "last_tag_at", "last_lb_week", "lb_reset_at",
-                 "round_notified_for", "gate_on", "purge_report_for"}
+                 "round_notified_for", "gate_on", "purge_report_for", "purge_started_at", "purge_started_by",
+                 "purge_last_action", "purge_prev_permissions", "purge_removed", "purges_done"}
 _RAID_FIELDS = {"conversation_id", "since_id", "last_checked_at", "message_id", "searched_until",
                 "updates_sent", "update_message_id", "bot_message", "gap_end", "done_until"}
 
@@ -268,6 +275,14 @@ class Database:
         if "purge_report_for" not in group_cols:
             # The end of the last 2-week cycle whose purge list was sent to admins.
             self.conn.execute("ALTER TABLE groups ADD COLUMN purge_report_for REAL")
+        if "purge_started_at" not in group_cols:
+            # A purge in progress: when it started and by whom, the last Remove (it ends by itself after
+            # 30 minutes without one), the permissions to restore, and how many were removed. purges_done
+            # counts finished purges, for "Purge #N".
+            for col in ("purge_started_at REAL", "purge_started_by INTEGER", "purge_last_action REAL",
+                        "purge_prev_permissions TEXT", "purge_removed INTEGER NOT NULL DEFAULT 0",
+                        "purges_done INTEGER NOT NULL DEFAULT 0"):
+                self.conn.execute(f"ALTER TABLE groups ADD COLUMN {col}")
         raffle_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(raffles)")}
         if raffle_cols and "results_sent_at" not in raffle_cols:
             # When the raffle's results were posted; empty if the bot stopped before posting them.

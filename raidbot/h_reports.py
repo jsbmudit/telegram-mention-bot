@@ -275,7 +275,8 @@ Variables: {link} {xname} {xhandle} {xprofile}
 /addusers @a @b: add people to the tag list
 /removeuser @a: remove someone from the tag list
 /members: who is and isn't registered (sent privately)
-/inactive 14: who hasn't commented on any raid in 14 days, plus Vercenaries below 30% last cycle (sent privately, with a Remove button per person)
+/inactive 14: the purge list (no raids in 14 days, plus Vercenaries below 30% last cycle), sent privately with Start purge and a Remove button per person. Purges are every other Friday at 2 PM UTC
+/endpurge: finish a running purge (or press Finish purge)
 /setgreet: set the welcome message (use {name})
 /greet: post the welcome message
 
