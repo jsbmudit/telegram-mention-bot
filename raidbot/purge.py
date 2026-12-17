@@ -42,6 +42,15 @@ def last_finished_cycle(t: float) -> tuple[float, float] | None:
     return start - CYCLE_DAYS * 86400, start
 
 
+def next_purge(now: float) -> float:
+    """The next purge Friday after a purge run at `now`. A purge run a little before the cycle ends
+    (the list arrives at 1:30 PM UTC) still points to the Friday 2 weeks later, not to today."""
+    _, end = cycle_bounds(now)
+    if end - now < 7 * 86400:
+        end += CYCLE_DAYS * 86400
+    return end
+
+
 def first_check(since: float, now: float) -> float:
     """When someone who could take part from `since` is next judged: at the end of the current cycle
     if they were in for all of it, otherwise at the end of their first full cycle."""

@@ -452,7 +452,7 @@ def _purge_date(ts: float) -> str:
 
 
 def purge_end_text(removed: int, now: float) -> str:
-    _, next_end = purge.cycle_bounds(now)
+    next_end = purge.next_purge(now)
     result = (f"{removed} member{'' if removed == 1 else 's'} purged. Everyone still here made the cut ⚔️"
               if removed else "Nobody was purged this time. Everyone made the cut ⚔️")
     return ("✅ <b>THE PURGE IS COMPLETE</b>\n"

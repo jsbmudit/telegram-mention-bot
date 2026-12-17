@@ -277,6 +277,11 @@ def test_cycles_and_zones():
     # In for the whole cycle: checked at its end. Joined mid-cycle: at the end of their first full one.
     assert purge.first_check(purge.CYCLE_ANCHOR - 1, purge.CYCLE_ANCHOR + 86400) == end
     assert purge.first_check(purge.CYCLE_ANCHOR + 3 * 86400, purge.CYCLE_ANCHOR + 4 * 86400) == end + 14 * 86400
+    # The next purge after one run on a purge Friday is 2 weeks later, also if run a bit before 1:30 PM.
+    friday = purge.CYCLE_ANCHOR + 14 * 86400
+    assert purge.next_purge(friday + 30 * 60) == friday + 14 * 86400
+    assert purge.next_purge(friday - 15 * 60) == friday + 14 * 86400
+    assert purge.next_purge(friday + 3 * 86400) == friday + 14 * 86400
     assert [purge.zone(p) for p in (90, 70, 60, 50, 40, 30, 10)] == [
         "safe, in the raffle", "safe, in the raffle", "safe", "safe", "caution: you need to participate more",
         "caution: you need to participate more", "purge zone"]
