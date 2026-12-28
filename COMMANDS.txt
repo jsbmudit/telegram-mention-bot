@@ -280,6 +280,9 @@ Who's in the draw
 /raffle 60
     Draws $60 in $5 tickets. One person can win at most 3 times ($15).
     First it shows you privately who's in and how many tickets each has.
+    Internal rule (admins only, never shown to members): anyone who won 2 or
+    more prizes in the last raffle can win only 1 this time. The preview lists
+    them under "Max 1 win this time", and the winners CSV marks them.
     Nothing is posted until you press "Start the draw".
     Then, live in the group:
       1. The list of who's in, and the drand round that will pick the winners.
