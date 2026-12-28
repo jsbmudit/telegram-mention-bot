@@ -158,6 +158,64 @@ def test_draw_removes_winning_ticket_and_caps_wins():
     assert [(e.user_id, n) for e, n in res] == [(1, 2), (2, 2), (3, 1)]
 
 
+def test_personal_limit_takes_tickets_off_after_one_win():
+    rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
+    people = [raffle.Entry(1, "a", 20, 7, None, None, max_wins=1, won_last=3),
+              raffle.Entry(2, "b", 3, 7, None, None), raffle.Entry(3, "c", 2, 7, None, None)]
+    draws = raffle.draw(people, rand, prizes=12, max_wins=3)
+    wins = {}
+    for d in draws:
+        wins[d.user_id] = wins.get(d.user_id, 0) + 1
+    # a has most tickets but can win only 1; b and c up to 3 (c has only 2 tickets).
+    assert wins == {1: 1, 2: 3, 3: 2} and len(draws) == 6 == raffle.prize_capacity(people, 3)
+    first_a = next(d.prize_no for d in draws if d.user_id == 1)
+    assert all(1 not in d.pool for d in draws if d.prize_no > first_a)
+    # A lower max for everyone still applies to them.
+    assert raffle.win_limit(people[0], 3) == 1 and raffle.win_limit(people[1], 2) == 2
+
+
+def test_last_raffle_winners_of_two_or_more_are_limited(tmp_path):
+    import json
+    db, raids = setup(tmp_path)
+    for r in raids:
+        for u in (1, 2, 3):
+            join(db, r, u)
+    s = raffle.round_status(db, CHAT)
+    assert all(e.max_wins is None for e in raffle.entries(db, CHAT, s))  # no raffle yet
+
+    def drawn(winners):
+        db.save_raffle(chat_id=CHAT, drawn_at=1, round_since=0, raids=7, total=60, price=5, max_wins=3,
+                       drand_round=1, randomness="ab", entries_json="[]", winners_json=json.dumps(winners))
+
+    drawn([[1, 1], [2, 2], [3, 1], [4, 3], [5, 1]])  # u1 won 3, u2 and u3 won 1
+    drawn([[1, 2], [2, 3], [3, 2]])                  # the last one: u2 won 2, u3 won 1
+    people = {e.user_id: e for e in raffle.entries(db, CHAT, s)}
+    # Only the last raffle counts: u2 is limited, u1 (3 wins two raffles ago) and u3 (1 win) aren't.
+    assert (people[2].max_wins, people[2].won_last) == (1, 2)
+    assert people[1].max_wins is None and people[3].max_wins is None
+
+
+def test_limit_is_saved_so_a_restarted_draw_matches(tmp_path):
+    import json
+    from raidbot import h_raffle as hr
+    db = Database(str(tmp_path / "rebuild.db"))
+    rand = "11d72c889284f7095bcd36402c007d5f0eb0bc5a4b68de464a467dd7c978d64a"
+    people = [raffle.Entry(1, "a", 20, 7, None, None, max_wins=1, won_last=2),
+              raffle.Entry(2, "b", 5, 7, None, None)]
+    draws = raffle.draw(people, rand, 6, 3)
+    entries = [[e.user_id, e.tickets, e.name] + ([e.max_wins, e.won_last] if e.max_wins else []) for e in people]
+    db.save_raffle(chat_id=CHAT, drawn_at=1, round_since=0, raids=7, total=30, price=5, max_wins=3,
+                   drand_round=1, randomness=rand, entries_json=json.dumps(entries),
+                   winners_json=json.dumps([[d.prize_no, d.user_id] for d in draws]))
+    again_people, again, winners = hr.rebuild(db, db.last_raffle(CHAT))
+    assert [(d.prize_no, d.user_id) for d in again] == [(d.prize_no, d.user_id) for d in draws]
+    assert again_people[0].max_wins == 1 and again_people[0].won_last == 2
+    # Members never see it: the public entry list looks the same as for anyone else.
+    assert hr._entry_lines(again_people) == ["1. a: 20 tickets", "2. b: 5 tickets"]
+    rows = hr.winners_csv(winners, 5).decode("utf-8-sig")
+    assert "max 1 win (won 2 last raffle)" in rows
+
+
 def test_wheel_lands_on_the_winning_ticket():
     owners = [1, 1, 1, 2, 2, 3]
     names = {1: "mudit", 2: "alok", 3: "a_very_long_username_indeed"}

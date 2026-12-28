@@ -147,6 +147,11 @@ async def raffle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         f"<b>In the draw: {len(people)} {'person' if len(people) == 1 else 'people'}, {tickets} tickets</b>",
         *_entry_lines(people, with_raids=True, limit=PREVIEW_LISTED),
     ]
+    limited = [e for e in people if raffle.win_limit(e, max_wins) < max_wins]
+    if limited:
+        lines += ["", f"🔒 <b>Max {raffle.LIMITED_MAX_WINS} win this time</b> (won {raffle.LIMIT_AFTER_WINS}+ "
+                      "prizes last raffle). Only admins see this:",
+                  *[f"• {html.escape(e.name)} (won {e.won_last})" for e in limited]]
     can_win = raffle.prize_capacity(people, max_wins)
     if can_win < prizes:
         lines += ["", f"⚠️ Only {can_win} prizes can be won with these people, so "
@@ -389,7 +394,8 @@ async def _draw(context: ContextTypes.DEFAULT_TYPE, chat_id: int, total: float, 
     raffle_id = db.save_raffle(
         chat_id=chat_id, drawn_at=now, round_since=status.since, raids=status.raids, total=total, price=price,
         max_wins=max_wins, drand_round=rnd, randomness=randomness,
-        entries_json=json.dumps([[e.user_id, e.tickets, e.name] for e in people]),
+        entries_json=json.dumps([[e.user_id, e.tickets, e.name] + ([e.max_wins, e.won_last] if e.max_wins else [])
+                                 for e in people]),
         winners_json=json.dumps([[d.prize_no, d.user_id] for d in draws]), started_by=started_by,
     )
     db.set_group(chat_id, "lb_reset_at", now)
@@ -482,7 +488,8 @@ def rebuild(db, row) -> tuple[list[raffle.Entry], list[raffle.Draw], list]:
         name = item[2] if len(item) > 2 else ((user["username"] or user["first_name"]) if user else None)
         people.append(raffle.Entry(uid, name or "member", tickets, 0,
                                    user["x_handle"] if user else None, user["wallet"] if user else None,
-                                   0, user["username"] if user else None))
+                                   0, user["username"] if user else None,
+                                   item[3] if len(item) > 3 else None, item[4] if len(item) > 4 else 0))
     draws = raffle.draw(people, row["randomness"], round(row["total"] / row["price"]), row["max_wins"])
     return people, draws, raffle.results(people, draws)
 
@@ -512,7 +519,8 @@ def _standings(db, chat_id: int, status: raffle.RoundStatus):
     return core.leaderboard(db, chat_id, status.since, completed_only=True), status.since, status.raids
 
 
-WINNERS_CSV_HEADER = ["telegram_username", "x_profile", "verona_address", "wins", "amount_usd", "tickets"]
+WINNERS_CSV_HEADER = ["telegram_username", "x_profile", "verona_address", "wins", "amount_usd", "tickets",
+                      "limited"]
 
 
 def winners_csv(winners: list[tuple[raffle.Entry, int]], price: float) -> bytes:
@@ -522,6 +530,7 @@ def winners_csv(winners: list[tuple[raffle.Entry, int]], price: float) -> bytes:
     for e, n in winners:
         w.writerow([csv_safe(v) for v in (
             e.name, core.x_profile_link(e.x_handle), e.wallet or "", n, raffle.money(n * price)[1:], e.tickets,
+            f"max {e.max_wins} win (won {e.won_last} last raffle)" if e.max_wins else "",
         )])
     return buf.getvalue().encode("utf-8-sig")
 

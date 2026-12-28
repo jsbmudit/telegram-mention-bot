@@ -10,6 +10,7 @@
   any earlier raid they still commented on). Their points are their tickets.
 - Each prize is one ticket drawn from the wheel. A winning ticket is taken off the
   wheel, and someone who has won the most a person can win has all their tickets taken off.
+  Internally (never shown to members), whoever won 2+ prizes in the last raffle can win only 1.
 - Winners come from a drand random number R. Tickets are numbered from 0 in the order
   the entry list is posted (most tickets first, then by Telegram user ID), each person's
   tickets together. For prize k (1, 2, ...): sha256("R:k") read as a number, modulo the
@@ -17,6 +18,7 @@
 """
 
 import hashlib
+import json
 import time
 from dataclasses import dataclass
 
@@ -32,6 +34,10 @@ DRAW_HOUR_UTC = 14  # raffles are on Mondays at 2 PM UTC; admins are reminded 30
 DEFAULT_PRICE = 5
 DEFAULT_MAX_WINS = 3
 MAX_PRIZES = 30  # keeps a draw to a few minutes in the chat
+# Internal, never shown to members: whoever won this many prizes in the last raffle can win
+# at most LIMITED_MAX_WINS in the next one. Only admins see it (preview and winners CSV).
+LIMIT_AFTER_WINS = 2
+LIMITED_MAX_WINS = 1
 
 
 @dataclass
@@ -82,6 +88,8 @@ class Entry:
     wallet: str | None
     counted: int = 0  # the round's raids that count for them: all of them, or those since they registered
     username: str | None = None  # their Telegram username, to tag them in the results
+    max_wins: int | None = None  # their own lower limit this draw (won a lot last raffle), or None
+    won_last: int = 0            # prizes they won in the last raffle, when that limits them
 
 
 def raids_counted(raids: list, registered_at: float | None, joined: set) -> int:
@@ -115,12 +123,30 @@ def entries(db: Database, chat_id: int, status: RoundStatus) -> list[Entry]:
         out.append(Entry(uid, m["username"] or m["name"] or "member", r["points"], r["raids"],
                          m["x_handle"], m["wallet"], counted, m["username"]))
     out.sort(key=lambda e: (-e.tickets, e.user_id))
+    last = last_raffle_wins(db, chat_id)
+    for e in out:
+        if last.get(e.user_id, 0) >= LIMIT_AFTER_WINS:
+            e.max_wins, e.won_last = LIMITED_MAX_WINS, last[e.user_id]
     return out
 
 
+def last_raffle_wins(db: Database, chat_id: int) -> dict[int, int]:
+    """Prizes each person won in the group's last raffle."""
+    row = db.last_raffle(chat_id)
+    wins: dict[int, int] = {}
+    for _, uid in json.loads(row["winners_json"]) if row else []:
+        wins[uid] = wins.get(uid, 0) + 1
+    return wins
+
+
+def win_limit(e: Entry, max_wins: int) -> int:
+    """The most this person can win in a draw with this max."""
+    return min(max_wins, e.max_wins) if e.max_wins else max_wins
+
+
 def prize_capacity(people: list[Entry], max_wins: int) -> int:
-    """How many prizes can be won at most: nobody wins more than max_wins or more than their tickets."""
-    return sum(min(e.tickets, max_wins) for e in people)
+    """How many prizes can be won at most: nobody wins more than their limit or more than their tickets."""
+    return sum(min(e.tickets, win_limit(e, max_wins)) for e in people)
 
 
 @dataclass
@@ -145,6 +171,7 @@ def pick(randomness: str, prize_no: int, tickets_left: int) -> int:
 def draw(people: list[Entry], randomness: str, prizes: int, max_wins: int) -> list[Draw]:
     """All the draws, decided up front from the random number. Stops early if the wheel runs out."""
     pool = ticket_pool(people)
+    limits = {e.user_id: win_limit(e, max_wins) for e in people}
     wins: dict[int, int] = {}
     out = []
     for k in range(1, prizes + 1):
@@ -155,7 +182,7 @@ def draw(people: list[Entry], randomness: str, prizes: int, max_wins: int) -> li
         out.append(Draw(k, uid, idx, list(pool), pool.count(uid), len(pool)))
         del pool[idx]
         wins[uid] = wins.get(uid, 0) + 1
-        if wins[uid] >= max_wins:
+        if wins[uid] >= limits[uid]:
             pool = [u for u in pool if u != uid]
     return out
 

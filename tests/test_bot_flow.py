@@ -1752,6 +1752,20 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     assert "Only 6 prizes can be won" in ask["text"] and "$30 would be left over" in ask["text"]
     assert not any(int(p["chat_id"]) == chat_id for p in tg.of("sendMessage"))
 
+    # Internal limit: had Alice won 2 prizes in the last raffle, she could win only 1 now. Only the
+    # admin's preview says so.
+    db.save_raffle(chat_id=chat_id, drawn_at=1, round_since=0, raids=7, total=10, price=5, max_wins=3,
+                   drand_round=1, randomness="ab", entries_json="[]", winners_json="[[1, 11], [2, 11]]")
+    tg.clear()
+    await h.send(ADMIN, "/raffle 60")
+    ask = next(p for p in tg.of("sendMessage") if "<b>Raffle: $60</b>" in p["text"])
+    assert int(ask["chat_id"]) == ADMIN["id"]
+    assert "Max 1 win this time" in ask["text"] and "• alice (won 2)" in ask["text"]
+    assert "Only 4 prizes can be won" in ask["text"]
+    assert not any(int(p["chat_id"]) == chat_id for p in tg.of("sendMessage"))
+    db.conn.execute("DELETE FROM raffles")
+    db.conn.commit()
+
     # Only an admin can start it.
     await h.press(ALICE, f"raffle:go:{chat_id}:60:5:3", {"id": 11, "type": "private", "first_name": "Alice"})
     assert db.raffles(chat_id) == []
@@ -1816,7 +1830,7 @@ async def _raffle_live_draw(tmp_path, monkeypatch, video_ok):
     assert len(docs) == 2 and all(int(d["chat_id"]) == ADMIN["id"] for d in docs)
     winners = list(csv.reader(io.StringIO(bytes(tg.files[-2]).decode("utf-8-sig"))))
     assert winners[0] == hr.WINNERS_CSV_HEADER
-    assert winners[1] == ["alice", "https://x.com/AliceX", wallet(1), "3", "15", "17"]
+    assert winners[1] == ["alice", "https://x.com/AliceX", wallet(1), "3", "15", "17", ""]
     assert winners[2][0] == "bobby" and winners[2][4] == "15"
 
     # The next /raffle has to wait for a new round.
